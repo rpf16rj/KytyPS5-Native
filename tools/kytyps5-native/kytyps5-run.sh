@@ -225,9 +225,15 @@ if [ -n "${KYTYPS5_DETACHED:-}" ]; then
 	timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 fi
 
-# The window is fullscreen at the connected display's native mode, so the swapchain matches the screen.
-SCREEN=${KYTYPS5_SCREEN:-$(for st in /sys/class/drm/card*-*/status; do
-	[ "$(cat "$st")" = connected ] && head -1 "$(dirname "$st")/modes" && break; done)}
+# The window is fullscreen at the display's mode, so the swapchain matches the screen.
+# BC-250 toolkit: gamescope's mode (the one picked in Steam's display settings, e.g. 2560x1440 on a 4K
+# monitor) is the size of Steam's Xwayland (:0); the connector's native mode (first line of modes) only
+# when :0 has a size the connector does not list (gamescope without Steam keeps it at 1280x800).
+CONNECTOR_MODES=$(for st in /sys/class/drm/card*-*/status; do
+	[ "$(cat "$st")" = connected ] && cat "$(dirname "$st")/modes" && break; done)
+ROOT_MODE=$(DISPLAY=$ROOT_DISPLAY xwininfo -root 2>/dev/null | awk '/Width:/ {w=$2} /Height:/ {print w "x" $2; exit}')
+grep -qx "${ROOT_MODE:-none}" <<< "$CONNECTOR_MODES" || ROOT_MODE=
+SCREEN=${KYTYPS5_SCREEN:-${ROOT_MODE:-$(head -1 <<< "$CONNECTOR_MODES")}}
 SCREEN=${SCREEN:-1920x1080}
 # Without Steam gamescope keeps the Xwayland at 1280x800: set it the way Steam does for a game.
 [ -n "${KYTYPS5_DETACHED:-}" ] && DISPLAY=$ROOT_DISPLAY xprop -root -f GAMESCOPE_XWAYLAND_MODE_CONTROL 32c \
@@ -321,12 +327,12 @@ fi
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
 # Variables from the env file above win.
 EXTRA_ARGS=()
-# BC-250 toolkit: HLX upscales to the display's height (gamescope sizes the game's Xwayland root to its output),
-# not to the title's fixed 4K; Kyty copies that into the title's 4K buffer and gamescope scales it to the display.
+# BC-250 toolkit: HLX upscales to the display height (SCREEN, gamescope's mode),
+# not to the title's fixed 4K.
 # KYTY_UPSCALE_OUTPUT=auto (default) | <720-2158> | 2160 (the title's own output, upstream behaviour).
 case ${KYTY_UPSCALE_OUTPUT:-auto} in
 auto | display)
-	out_h=$(xwininfo -root 2>/dev/null | awk '/Height:/ {print $2; exit}')
+	out_h=${SCREEN#*x}
 	if [ -n "$out_h" ] && [ "$out_h" -ge 720 ] 2>/dev/null && [ "$out_h" -lt 2160 ]; then
 		export KYTY_UPSCALE_OUTPUT=$out_h
 	else
