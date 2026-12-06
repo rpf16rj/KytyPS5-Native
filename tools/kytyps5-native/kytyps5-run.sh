@@ -321,9 +321,22 @@ fi
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
 # Variables from the env file above win.
 EXTRA_ARGS=()
+# BC-250 toolkit: HLX upscales to the display's height (gamescope sizes the game's Xwayland root to its output),
+# not to the title's fixed 4K; Kyty copies that into the title's 4K buffer and gamescope scales it to the display.
+# KYTY_UPSCALE_OUTPUT=auto (default) | <720-2158> | 2160 (the title's own output, upstream behaviour).
+case ${KYTY_UPSCALE_OUTPUT:-auto} in
+auto | display)
+	out_h=$(xwininfo -root 2>/dev/null | awk '/Height:/ {print $2; exit}')
+	if [ -n "$out_h" ] && [ "$out_h" -ge 720 ] 2>/dev/null && [ "$out_h" -lt 2160 ]; then
+		export KYTY_UPSCALE_OUTPUT=$out_h
+	else
+		unset KYTY_UPSCALE_OUTPUT
+	fi
+	echo "upscale output: display ${out_h:-?}p -> HLX output ${KYTY_UPSCALE_OUTPUT:-the title 4K}" >> "$LOG" ;;
+esac
 SETUP=$(HDR=$HDR_ARGS HERE=$HERE CONFIG=$CONFIG SHARE=$SHARE TITLE=$TITLE GAME=$GAME EMU=$EMU PRESENT_SET=${#PRESENT_ARGS[@]} \
 	python3 -I - "$PARAM" 2>>"$LOG" <<'PY'
-import filecmp, glob, hashlib, json, os, shlex, shutil, subprocess, sys, zipfile
+import filecmp, glob, hashlib, json, os, shlex, shutil, struct, subprocess, sys, zipfile
 E = os.environ
 user_upscaler = E.get('KYTY_UPSCALER', '')  # from the env file: the player's choice, kept as it is
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
@@ -502,6 +515,34 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_UPSCALER', 
             if E.get('KYTY_UPSCALE_PRESET') != preset: export('KYTY_UPSCALE_PRESET', preset, force=True)
         else:
             print('kytyps5-run: %s does not match this executable; the game keeps its render size' % os.path.basename(patch), file=sys.stderr)
+# BC-250 toolkit: with HLX output below 4K, the render size follows the output: output / the preset's ratio, so the
+# title always renders below what HLX outputs (Quality at 1440p: 960p). Only for a preset patch of the form the
+# streaming open-world title uses (the render scale pair stored at this+0x90, as a fraction of 2160): the same
+# instruction as the PS Patch System 720p/1080p patches, with the scale for this display.
+oh = int(E['KYTY_UPSCALE_OUTPUT']) if E.get('KYTY_UPSCALE_OUTPUT', '').isdigit() else 0
+pp = E.get('KYTY_RENDER_PRESET_PATCH', '')
+if 720 <= oh < 2160 and pp and E.get('KYTY_UPSCALER', 'game').startswith('hlx_'):
+    ratio = {'quality': 1.5, 'balanced': 1.7, 'performance': 2.0, 'ultra_performance': 3.0}.get(E.get('KYTY_UPSCALE_PRESET', ''), 1.5)
+    plan = load(pp)
+    try:
+        mem = plan['mods'][0]['memory'][0]
+        off = bytes.fromhex(mem['off'])
+        exe = executable() if len(off) == 18 and off.endswith(bytes.fromhex('c5f8138790000000c3')) else b''
+        i = exe.find(off) if exe and exe.count(off) == 1 else -1
+        if i >= 0:
+            rh = max(360, int(round(oh / ratio / 2.0)) * 2)
+            v = struct.pack('<f', rh / 2160.0).hex()
+            gen = {k: plan[k] for k in plan if k != 'mods'}
+            gen['mods'] = [{'name': 'toolkit: render %dp -> HLX %dp (ratio %.1f)' % (rh, oh, ratio), 'enabled': True,
+                            'memory': [{'offset': mem['offset'], 'off': exe[i:i + 21].hex(),
+                                        'on': 'c78790000000' + v + 'c78794000000' + v + 'c3'}]}]
+            path = os.path.join(share, 'render-presets', '%s-%dp-from-%dp.json' % (title, rh, oh))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f: json.dump(gen, f, indent=1)
+            export('KYTY_RENDER_PRESET_PATCH', path, force=True)
+            print('kytyps5-run: render %dp -> HLX %dp (display), %s' % (rh, oh, os.path.basename(path)), file=sys.stderr)
+    except (KeyError, IndexError, TypeError, ValueError, OSError) as e:
+        print('kytyps5-run: no display-relative render size (%s); the preset patch stays' % e, file=sys.stderr)
 print('\n'.join(out))
 PY
 ) && eval "$SETUP"
