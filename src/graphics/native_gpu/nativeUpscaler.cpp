@@ -128,7 +128,11 @@ enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
 std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
 std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
 std::atomic<int> g_preset {0};     // Preset
-std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+std::atomic<int> g_output_h {0};   // HLX output height (720-2158, even); 0 the title's own output
+// BC-250 toolkit: any output height below 4K (the display's, e.g. 1440 or 1080), not only 1440/1800.
+int ValidOutputH(int h) {
+	return h >= 720 && h < 2160 ? (h & ~1) : 0;
+}
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 // KYTY_NATIVE_UPSCALER: test modes (probe/roundtrip/passthrough) fix the mode; "hlx" only sets the initial choice.
 Mode EnvMode() {
@@ -2347,9 +2351,8 @@ void LoadSettings() {
 			                                                                    : static_cast<int>(UpscalerKind::Hlx);
 		}
 	}
-	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440: HLX's output resolution
-		const int h = std::atoi(o);
-		g_output_h  = h == 1800 || h == 1440 ? h : 0;
+	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 720-2158: HLX's output height
+		g_output_h = ValidOutputH(std::atoi(o));
 	}
 	if (EnvMode() == Mode::Hlx) g_upscaler = static_cast<int>(UpscalerKind::Hlx);
 	if (const char* p = std::getenv("KYTY_UPSCALE_PRESET")) {
@@ -2458,7 +2461,7 @@ namespace {
 // The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
 // The title's FSR3 always outputs at the title's resolution.
 int TargetHeight(UpscalerKind u, int output_h) {
-	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440) ? output_h : 2160;
+	return u != UpscalerKind::Game && ValidOutputH(output_h) != 0 ? ValidOutputH(output_h) : 2160;
 }
 // The grid level (128x72 steps from 3840x2160: the title's own table, then the same steps below it) nearest to
 // each preset's ratio at `target_h` (nearest in log scale), never above the target. At 4K: DLAA 0 (3840x2160),
@@ -2599,7 +2602,7 @@ Settings CurrentSettings() {
 // run out it stops the helper first (SpawnHlxServer), and the title's FSR3 takes over.
 // KYTY_HLX_MEMORY_GUARD=1: refuse instead when even FSR3's histories would not make enough room.
 long HlxNeedMiB(int output_h) {
-	return output_h == 1440 ? 500 : 620;
+	return output_h != 0 && output_h <= 1440 ? 500 : 620;
 }
 
 void ApplySettings(const Settings& in) {
@@ -2655,7 +2658,7 @@ void ApplySettings(const Settings& in) {
 		std::lock_guard lock(g_up_note_mutex);
 		g_up_note.clear();
 	}
-	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
+	const int output_h = ValidOutputH(in.output_h);
 	const int level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
 	if (static_cast<int>(in.upscaler) != g_upscaler.load() && g_dev.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) {
 		g_hlx_retire.store(true); // the running helper goes: another network gets a fresh one, the title's FSR3 none

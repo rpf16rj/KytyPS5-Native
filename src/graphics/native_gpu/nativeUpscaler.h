@@ -50,7 +50,7 @@ struct Settings {
 	UpscalerKind upscaler = UpscalerKind::Game;
 	Preset       preset   = Preset::Dynamic;
 	int          level    = -1; // -1: the title's own dynamic resolution
-	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
+	int          output_h = 0;  // HLX's output height, 720-2158 (16:9 width); 0 the title's (4K)
 };
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
