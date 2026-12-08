@@ -1,0 +1,3 @@
+# PPSA01317-app.zar — read by kytyps5-run.sh (Steam launch-option env vars are dropped)
+RADV_DIRECTMESH=1
+KYTY_HLX_PROTON=/home/deck/.local/share/Steam/compatibilitytools.d/proton-cachyos-native-bc250/files

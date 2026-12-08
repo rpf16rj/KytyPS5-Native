@@ -1,0 +1,7 @@
+# GTA VI (PPSA38500) — read by kytyps5-run.sh after the systemd-run detach
+# (Steam launch-option env vars do NOT survive that detach).
+RADV_DIRECTMESH=1
+# HLX (Helix FSR4/DLSS): Kyty only looks in /usr/share/steam/... — point it at the toolkit Proton
+KYTY_HLX_PROTON=/home/deck/.local/share/Steam/compatibilitytools.d/proton-cachyos-native-bc250/files
+# HLX preset Quality (1.5x): the toolkit Kyty build renders at display height / 1.5 (1440p -> 960p)
+KYTY_UPSCALE_PRESET=quality
