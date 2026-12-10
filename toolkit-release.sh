@@ -87,8 +87,8 @@ cmd_build() {
             git -C \"\$d\" checkout -q -- . && git -C \"\$d\" clean -qfd
         done
         rm -f $OUT_REL/linux/_deps/*-subbuild/*-populate-prefix/src/*-populate-stamp/*-populate-patch
-        # A cached NOTFOUND (llvm-ar for LTO) survives a later install of the tool: drop those entries.
-        [ -f $OUT_REL/linux/CMakeCache.txt ] && sed -i '/-NOTFOUND\$/d' $OUT_REL/linux/CMakeCache.txt
+        # A cache made before llvm was installed keeps llvm-ar as NOTFOUND (the LTO link fails): start it over.
+        if grep -qs '_AR:FILEPATH=.*NOTFOUND' $OUT_REL/linux/CMakeCache.txt; then rm -f $OUT_REL/linux/CMakeCache.txt; fi
         F='-march=x86-64-v3 -mtune=znver2 -isystem /src/uapi-host/include'
         CFLAGS=\"\$F\" CXXFLAGS=\"\$F\" cmake -S . -B $OUT_REL/linux -G Ninja \
             -DKYTY_NATIVE_UPSCALER=ON \
