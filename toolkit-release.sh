@@ -3,6 +3,7 @@
 # Nothing builds on GitHub: the AppImage is built here, tested on the board, and only then published.
 # Every step runs in the existing podman container "kyty-build" (Ubuntu 24.04, ~/src mounted at /src).
 #
+#   ./toolkit-release.sh sync          merge MastaG's latest bc250 into bc250-toolkit and push it (build does it first)
 #   ./toolkit-release.sh build         configure + build + install (podman container "kyty-build", Ubuntu 24.04,
 #                                      clang, Qt 6.10.3), same flags as MastaG's CI for the BC-250 fork build
 #   ./toolkit-release.sh hlx           HLX helper, HelixSR, patch files (same container, wineg++ from wine64-tools)
@@ -39,8 +40,26 @@ in_build() { # runs a bash script in the build container, at the repo
 
 tag_file() { cat "$OUT/RELEASE_TAG" 2>/dev/null || true; }
 
+# MastaG's latest bc250 merged into bc250-toolkit (and pushed to the fork) before every build.
+cmd_sync() {
+    [ "$(git -C "$HERE" branch --show-current)" = bc250-toolkit ] || die "not on bc250-toolkit"
+    git -C "$HERE" diff --quiet HEAD -- . ':(exclude)_Build*' || die "uncommitted changes: commit them first"
+    git -C "$HERE" fetch -q "$UPSTREAM_URL" bc250:refs/remotes/upstream/bc250 || die "fetching MastaG's bc250 failed"
+    local up n; up=$(git -C "$HERE" rev-parse --short=8 refs/remotes/upstream/bc250)
+    n=$(git -C "$HERE" rev-list --count HEAD..refs/remotes/upstream/bc250)
+    if [ "$n" = 0 ]; then
+        log "sync: already has MastaG's bc250 ($up)"
+    else
+        log "sync: merging $n new commit(s) of MastaG's bc250 ($up)"
+        git -C "$HERE" merge -q --no-edit -m "Merge MastaG's bc250 ($up) into bc250-toolkit" refs/remotes/upstream/bc250 ||
+            die "merge conflict — resolve it (git status), commit, then run build again"
+    fi
+    git -C "$HERE" push -q "https://github.com/$GH_REPO.git" bc250-toolkit || die "push to $GH_REPO failed"
+}
+
 cmd_build() {
     [ -d "$SRC_ROOT/uapi-host/include" ] || die "missing $SRC_ROOT/uapi-host/include"
+    [ "${SKIP_SYNC:-0}" = 1 ] || cmd_sync
     local sha tag dirty=""
     sha=$(git -C "$HERE" rev-parse --short=7 HEAD)
     git -C "$HERE" diff --quiet HEAD -- . ':(exclude)_Build*' || dirty="-dirty"
@@ -210,6 +229,7 @@ cmd_status() {
 }
 
 case "${1:-}" in
+    sync) cmd_sync ;;
     build) cmd_build ;;
     hlx) cmd_hlx ;;
     appimage) cmd_appimage ;;
