@@ -61,6 +61,13 @@ cmd_build() {
             python3 -m venv /opt/aqt && /opt/aqt/bin/pip install -q aqtinstall
             /opt/aqt/bin/aqt install-qt linux desktop $QT_VER linux_gcc_64 -O /opt/Qt
         fi
+        # FetchContent patches its sources in place: after an interrupted or repeated configure
+        # they are already patched and the patch step fails. Put them back first.
+        for d in $OUT_REL/linux/_deps/*-src; do
+            [ -d \"\$d/.git\" ] || continue
+            git -C \"\$d\" checkout -q -- . && git -C \"\$d\" clean -qfd
+        done
+        rm -f $OUT_REL/linux/_deps/*-subbuild/*-populate-prefix/src/*-populate-stamp/*-populate-patch
         F='-march=x86-64-v3 -mtune=znver2 -isystem /src/uapi-host/include'
         CFLAGS=\"\$F\" CXXFLAGS=\"\$F\" cmake -S . -B $OUT_REL/linux -G Ninja \
             -DKYTY_NATIVE_UPSCALER=ON \
