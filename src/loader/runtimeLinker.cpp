@@ -47,6 +47,7 @@
 #include <mach/mach_vm.h>
 #elif KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 #include <asm/prctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -569,6 +570,53 @@ struct GuestStackFrame {
 };
 
 static bool IsReadableRange(uint64_t addr, uint64_t size);
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+// BC-250 toolkit: 2 MiB pages for a module's code and data. The modules are anonymous memory at 256 MiB-aligned bases,
+// but SteamOS's THP defrag is "madvise": without the advice a fault on fragmented RAM takes 4 KiB pages and khugepaged
+// collapses them back slowly. A large title's code (GTA VI: >100 MiB of .text) then runs on 4 KiB pages and spends
+// its instruction-TLB reach (Zen 2: 64 L1 iTLB entries) on page walks. MADV_HUGEPAGE lets later faults compact, and
+// MADV_COLLAPSE turns what is loaded into 2 MiB pages now. KYTY_GUEST_CODE_THP=0 turns it off.
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25
+#endif
+static void AdviseModuleHugePages(uint64_t base, uint64_t size,
+                                  const std::vector<std::pair<uint64_t, uint64_t>>& code, const char* name) {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_GUEST_CODE_THP");
+		return v == nullptr || v[0] != '0';
+	}();
+	constexpr uint64_t kHuge   = uint64_t {2} << 20;
+	const auto         inner   = [&](uint64_t a, uint64_t n) {
+		return std::pair {(a + kHuge - 1) & ~(kHuge - 1), (a + n) & ~(kHuge - 1)};
+	};
+	const auto [start, end] = inner(base, size);
+	if (!on || end <= start) {
+		return;
+	}
+	// The whole module may take 2 MiB pages from now on (faults compact instead of falling back to 4 KiB)...
+	const int hint = ::madvise(reinterpret_cast<void*>(start), static_cast<size_t>(end - start), MADV_HUGEPAGE);
+	// ...and the code, all of it loaded already, is collapsed now. Not the data: MADV_COLLAPSE fills whole 2 MiB
+	// extents, so it would make an untouched .bss resident.
+	uint64_t merged = 0, total = 0;
+	int      err    = 0;
+	for (const auto& [addr, len]: code) {
+		const auto [s, e] = inner(addr, len);
+		if (e <= s) {
+			continue;
+		}
+		total += e - s;
+		if (::madvise(reinterpret_cast<void*>(s), static_cast<size_t>(e - s), MADV_COLLAPSE) == 0) {
+			merged += e - s;
+		} else {
+			err = errno;   // EAGAIN/ENOMEM: no free 2 MiB page for some extents now; the hint lets khugepaged finish
+		}
+	}
+	Log::WriteToConsoleAndLog(fmt::format("Huge pages: {} hint {}, code {}/{} MiB collapsed{}\n", name,
+	                                      hint == 0 ? "ok" : "failed", merged >> 20, total >> 20,
+	                                      err == 0 ? "" : fmt::format(" ({})", std::strerror(err))));
+}
+#endif
 
 static int WalkGuestStack(uint64_t rbp, uint64_t rsp, void** stack, int capacity) {
 	constexpr uintptr_t STACK_SIZE = 1024u * 1024u;
@@ -2152,6 +2200,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			eh_frame_header_size = phdr[i].p_memsz;
 		}
 	}
+
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && !defined(__APPLE__)
+	AdviseModuleHugePages(program->base_vaddr, program->base_size_aligned, executable_segments,
+	                      Common::PathToString(program->file_name.filename()).c_str());
+#endif
 
 	if (patch_guest_instructions) {
 		std::vector<uintptr_t> function_starts;
