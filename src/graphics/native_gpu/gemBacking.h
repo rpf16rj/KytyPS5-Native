@@ -665,6 +665,32 @@ public:
 		return on;
 	}
 
+	// BC-250 toolkit: the guest's direct memory is a memfd (shmem). SteamOS ships shmem_enabled=advise, so shmem gets
+	// 2 MiB pages only where the mapping asks for them: every CPU mapping of the memfd asks (MADV_HUGEPAGE), which
+	// cuts the CPU's TLB misses on the game's large buffers without turning shmem THP on for the whole system.
+	// KYTY_GUEST_THP=0 turns it off. A no-op when the kernel has shmem THP disabled (shmem_enabled=never/deny).
+	static bool GuestThp() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_GUEST_THP");
+			return v == nullptr || v[0] != '0';
+		}();
+		return on;
+	}
+	static void AdviseGuestThp(void* addr, uint64_t len) {
+		if (!GuestThp() || len < (uint64_t {2} << 20)) {
+			return;
+		}
+		// madvise needs a page-aligned start; the range only matters where it spans whole 2 MiB extents
+		const auto a     = reinterpret_cast<uintptr_t>(addr);
+		const auto start = a & ~uintptr_t {0xfff};
+		static std::atomic<bool> warned {false};
+		if (::madvise(reinterpret_cast<void*>(start), static_cast<size_t>(len + (a - start)), MADV_HUGEPAGE) != 0 &&
+		    !warned.exchange(true)) {
+			std::fprintf(stderr, "GemBacking: MADV_HUGEPAGE on guest memory failed: %s (KYTY_GUEST_THP=0 silences)\n",
+			             std::strerror(errno));
+		}
+	}
+
 	// Creates the backing for `size` bytes: opens the device, creates the memfd, its contiguous
 	// alias and the dummy GPU buffer. Returns nullptr on failure. No block is resident yet.
 	static GemBacking* Create(uint64_t size, const char* device = "/dev/dri/renderD128") {
@@ -694,6 +720,7 @@ public:
 			return nullptr;
 		}
 		self->m_alias = static_cast<uint8_t*>(alias);
+		AdviseGuestThp(alias, size);
 		self->InitKfd();
 		const auto count = (size + BlockSize() - 1) / BlockSize();
 		self->m_blocks.resize(count);
@@ -890,6 +917,9 @@ public:
 			const bool  mapped =
 			    resident ? MapBoPiece(bo, bo_size, inner, part, prot, dst)
 			             : ::mmap(dst, part, prot, MAP_SHARED | MAP_FIXED, m_mem_fd, static_cast<off_t>(offset + done)) == dst;
+			if (mapped && !resident) {
+				AdviseGuestThp(dst, part);
+			}
 			if (!mapped) {
 				std::fprintf(stderr, "GemBacking: view mmap at 0x%llx (+0x%llx, %s %llu) failed: %s\n",
 				             static_cast<unsigned long long>(vaddr + done), static_cast<unsigned long long>(part),
@@ -1522,6 +1552,8 @@ public:
 			void* const dst = reinterpret_cast<void*>(addr);
 			if (::mmap(dst, len, prot, MAP_SHARED | MAP_FIXED, m_mem_fd, static_cast<off_t>(start + inner)) != dst) {
 				ok = false;
+			} else {
+				AdviseGuestThp(dst, len);
 			}
 		};
 		ForEachUncarvedUnlocked(start, block.size, [&](uint64_t s, uint64_t len) {
@@ -1782,6 +1814,7 @@ public:
 			             static_cast<unsigned long long>(index), std::strerror(errno));
 			return false;
 		}
+		AdviseGuestThp(m_alias + start, block.size);
 		MarkVaStale();
 		RetireBoUnlocked(block.bo);
 		block.resident = false;
