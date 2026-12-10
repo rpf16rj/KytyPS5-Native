@@ -34,6 +34,8 @@
 # ~/.config/KytyPS5-Native/audio/<title id> and ~/.config/KytyPS5-Native/audio-default hold the audio
 # output's channels (KYTY_AUDIO_CHANNELS): 2, 6 or 8, or auto for what the device reports. The game's
 # file wins over the global one. The plugin writes them.
+# ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
+# games ($CONFIG/sdr). The plugin's game page writes it.
 # Saves: ~/.local/share/KytyPS5-Native/data. Log: ~/.local/share/KytyPS5-Native/logs/<title id>.log
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -304,7 +306,13 @@ done
 # With Steam stopped, the gamescope WSI layer (which offers the HDR10 formats) is asked for here; Kyty
 # falls back to SDR when the surface offers no HDR10 format.
 HDR_ARGS=
-if [ ! -e "$CONFIG/sdr" ] &&
+hdr_want=1
+[ -e "$CONFIG/sdr" ] && hdr_want=0
+case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]') in
+on) hdr_want=1 ;;
+off) hdr_want=0 ;;
+esac
+if [ "$hdr_want" = 1 ] &&
 	[ "$(DISPLAY=$ROOT_DISPLAY xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')" = 1 ]; then
 	# The layer talks to gamescope over its own Wayland socket: Steam gives a game its name, this
 	# unit (Steam stopped) reads it where gamescope-session leaves its environment.
@@ -476,12 +484,29 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
         except OSError as e:
             print('kytyps5-run: profile %s not copied (%s)' % (path, e), file=sys.stderr)
 
+# A kernel without the BC-250 page-table patches (a stock distro kernel; their marker is amdgpu's bc250_va_defer_tlb_flush)
+# takes no AMDGPU_VM_EXPLICIT_SYNC on mappings. Deferred page-table updates and streamed DCBs count on it:
+# without it the GPU reads pages whose updates are still pending (page faults) or the stream stalls, exit 70 (#22).
+# Set here, before title-defaults, so they lose to nothing but the env file.
+if os.path.isdir('/sys/module/amdgpu/parameters') and not os.path.exists('/sys/module/amdgpu/parameters/bc250_va_defer_tlb_flush'):
+    print('kytyps5-run: this kernel has no BC-250 page-table patches; mapping calls wait for their updates and DCBs are not streamed '
+          '(KYTY_NATIVE_GPU_VA_DEFER=0, KYTY_NATIVE_GPU_CHUNK=off; the env file overrides them)', file=sys.stderr)
+    for k, v in (('KYTY_NATIVE_GPU_VA_DEFER', '0'), ('KYTY_NATIVE_GPU_CHUNK', 'off')): export(k, v)
+
 defaults = None
 for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
     defaults = load(os.path.join(d, title + '.json'))
     if defaults is not None: break
 if isinstance(defaults, dict):
     for k, v in (defaults.get('env') or {}).items(): export(k, v)
+    # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
+    # threads leaves a 6-core board (12 CPUs) too few for the game; those boards keep Kyty's default.
+    try: ncpu = len(os.sched_getaffinity(0))
+    except OSError: ncpu = os.cpu_count() or 0
+    if ncpu >= 16:
+        for k, v in (defaults.get('env_16cpu') or {}).items(): export(k, v)
+    elif defaults.get('env_16cpu'):
+        print('kytyps5-run: %d CPUs, title defaults for 16 CPUs left out (%s)' % (ncpu, ', '.join(defaults['env_16cpu'])), file=sys.stderr)
     # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find.
     if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344':
         up = defaults.get('upscaler', '')
@@ -502,6 +527,18 @@ if isinstance(defaults, dict):
         out.append('PRESENT_ARGS=(--present-mode %s)' % defaults['present'])
     if str(defaults.get('nativeRt', '0')) == '1' and E.get('KYTY_NATIVE_RT', '1') != '0':
         out.append('EXTRA_ARGS+=(--native-rt)')
+
+# $CONFIG/env-default: values for every game (the Decky plugin's flag manager writes it; NAME=VALUE a line, # starts a
+# comment). Below everything else: the game's env file, the in-game menu and the title's defaults win over it. The names
+# this script decides itself (upscaler, frame generation, flip rate, ray tracing, profiles) are not taken from it.
+OWN = {'KYTY_UPSCALER', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT', 'KYTY_UPSCALER_PROFILE', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE',
+       'KYTY_NATIVE_RT', 'KYTY_MENU_SETTINGS', 'KYTY_RENDER_PRESET_PATCH'}
+try:
+    with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
+        for line in f.read(1 << 20).splitlines():
+            k, eq, v = line.split('#', 1)[0].strip().partition('=')
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
+except OSError: pass
 
 # HDR: the composite HLX hands its output to is the profile's SDR one (upscale_composite); a title's HDR output
 # pass is another shader. Without one in the profile (upscale_composite.hdr) the game keeps its own TAA and size.

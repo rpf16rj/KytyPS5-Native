@@ -216,14 +216,15 @@ uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
 	       (compute ? (1u << 1u) : 0u);
 }
 
-// Inline bulk append of dwords (avoids out-of-line std::vector<uint32_t>::_M_range_insert).
-inline void AppendDwords(std::vector<uint32_t>& dst, const uint32_t* src, size_t count) {
+// Inline bulk append of dwords (avoids out-of-line std::vector<uint32_t>::_M_range_insert). Growth doubles but stops
+// at max_dw (FlattenInto's kMaxDwords, which it checks before each append), so capacity never passes that bound.
+inline void AppendDwords(std::vector<uint32_t>& dst, const uint32_t* src, size_t count, size_t max_dw) {
 	if (count == 0) {
 		return;
 	}
 	const size_t at = dst.size();
 	if (at + count > dst.capacity()) {
-		dst.reserve(std::max(at + count, dst.capacity() * 2u));
+		dst.reserve(std::max(at + count, std::min(dst.capacity() * 2u, max_dw)));
 	}
 	dst.resize(at + count);
 	std::memcpy(dst.data() + at, src, count * sizeof(uint32_t));
@@ -2260,7 +2261,7 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 		if (out->empty() && out->capacity() < in.size() + (in.size() >> 2u)) {
 			out->reserve(std::min<size_t>(kMaxDwords, std::max<size_t>(in.size() + (in.size() >> 2u), 4096u)));
 		}
-		AppendDwords(*out, in.data() + run, len);
+		AppendDwords(*out, in.data() + run, len, kMaxDwords);
 		run = to;
 		return true;
 	};
@@ -7465,6 +7466,11 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					}
 				}
 
+				// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
+				// focus view, its pause/loading blur)
+				if (labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 4 && NativeUpscaler::TaaWanted()) {
+					NativeUpscaler::NoteKeepTaaShader(raster_ps, false);
+				}
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 6 && NativeUpscaler::TaaWanted() &&
 				    NativeUpscaler::CompositeDrawCount(bptr[0])) {
 					uint32_t ud[16] {}, have = 0;
@@ -7695,6 +7701,11 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					// A TAA title (taa_paths_v1 / taa_static_v1): its TAA pass is recognised here and queued for TakeBoundary,
 					// on whichever ring the title runs it (ASTRO BOT resolves on its asynchronous compute queues).
 					if (NativeUpscaler::TaaWanted()) {
+						// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world
+						// title's focus view: its depth-of-field dispatches follow the TAA; the frames after them keep the TAA)
+						NativeUpscaler::NoteKeepTaaShader((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) |
+						                                  (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
+						                                  true);
 						uint32_t ud[16] = {};
 						uint32_t have   = 0;
 						for (uint32_t i = 0; i < 16; i++) {

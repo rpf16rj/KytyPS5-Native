@@ -1360,41 +1360,47 @@ static int ExecuteAmmMapCommandStats(const CommandBufferState::AmmMapCommand& co
 	if (!stats) {
 		return ExecuteAmmMapCommand(command);
 	}
+	// Map commands run on any engine worker that takes them (the AMM engine's one worker, or an APR worker for a map
+	// record in a buffer submitted to APR), so two threads may count at once: the counters are relaxed atomics, and one
+	// caller per window wins the report by moving since_ns forward. A command counted while the report takes the
+	// counters lands in this window or the next (its fields may straddle the two), never lost or counted twice.
 	struct Kind {
-		uint64_t n = 0, bytes = 0, small = 0;
-		double   s = 0;
+		std::atomic<uint64_t> n {0}, bytes {0}, small {0}, ns {0};
 	};
-	static Kind              kinds[8];
-	static double            since = 0;
-	static const char* const names[8] = {"map", "map-direct", "unmap", "map-prt", "allocate-prt", "unmap-to-prt", "?", "?"};
-	const auto               t0       = std::chrono::steady_clock::now();
-	const int                r        = ExecuteAmmMapCommand(command);
-	const auto               t1       = std::chrono::steady_clock::now();
-	Kind&                    k        = kinds[static_cast<uint32_t>(command.kind) & 7u];
-	k.n++;
-	k.bytes += command.size;
-	k.small += command.size <= 0x10000 ? 1 : 0;
-	k.s += std::chrono::duration<double>(t1 - t0).count();
-	const double now = std::chrono::duration<double>(t1.time_since_epoch()).count();
+	static Kind                 kinds[8];
+	static std::atomic<int64_t> since_ns {0};
+	static const char* const    names[8] = {"map", "map-direct", "unmap", "map-prt", "allocate-prt", "unmap-to-prt", "?", "?"};
+	const auto                  t0       = std::chrono::steady_clock::now();
+	const int                   r        = ExecuteAmmMapCommand(command);
+	const auto                  t1       = std::chrono::steady_clock::now();
+	Kind&                       k        = kinds[static_cast<uint32_t>(command.kind) & 7u];
+	k.n.fetch_add(1, std::memory_order_relaxed);
+	k.bytes.fetch_add(command.size, std::memory_order_relaxed);
+	k.small.fetch_add(command.size <= 0x10000 ? 1 : 0, std::memory_order_relaxed);
+	k.ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()),
+	               std::memory_order_relaxed);
+	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(t1.time_since_epoch()).count();
+	int64_t       since = since_ns.load(std::memory_order_relaxed);
 	if (since == 0) {
-		since = now;
-	} else if (now - since >= 10.0) {
-		const double span = now - since;
+		since_ns.compare_exchange_strong(since, now, std::memory_order_relaxed);
+	} else if (now - since >= 10'000'000'000ll && since_ns.compare_exchange_strong(since, now, std::memory_order_relaxed)) {
+		const double span = static_cast<double>(now - since) * 1e-9;
 		std::string  line;
 		for (uint32_t i = 0; i < 8; i++) {
-			if (kinds[i].n == 0) {
+			const uint64_t n = kinds[i].n.exchange(0, std::memory_order_relaxed);
+			const uint64_t bytes = kinds[i].bytes.exchange(0, std::memory_order_relaxed);
+			const uint64_t small = kinds[i].small.exchange(0, std::memory_order_relaxed);
+			const double   s     = static_cast<double>(kinds[i].ns.exchange(0, std::memory_order_relaxed)) * 1e-9;
+			if (n == 0) {
 				continue;
 			}
 			char buf[200];
 			std::snprintf(buf, sizeof(buf), " %s %.0f/s (%.0f%% <=64K) %.1f MiB/s %.2f ms/s (%.1f us each) |", names[i],
-			              static_cast<double>(kinds[i].n) / span, 100.0 * static_cast<double>(kinds[i].small) / static_cast<double>(kinds[i].n),
-			              static_cast<double>(kinds[i].bytes) / span / 1048576.0, kinds[i].s * 1e3 / span,
-			              kinds[i].s * 1e6 / static_cast<double>(kinds[i].n));
+			              static_cast<double>(n) / span, 100.0 * static_cast<double>(small) / static_cast<double>(n),
+			              static_cast<double>(bytes) / span / 1048576.0, s * 1e3 / span, s * 1e6 / static_cast<double>(n));
 			line += buf;
-			kinds[i] = {};
 		}
 		std::fprintf(stderr, "amm stats:%s\n", line.c_str());
-		since = now;
 	}
 	return r;
 }
@@ -1791,13 +1797,22 @@ public:
 #endif
 	CommandEngine(Engine engine, size_t priorities, uint32_t workers):
 	    m_engine(engine), m_queues(priorities), m_pieces(priorities), m_timing(priorities) {
-		s_engines[engine == Engine::Amm ? 1 : 0] = this;
 		for (uint32_t i = 0; i < workers; i++) {
 			m_workers.emplace_back([this](std::stop_token stop) { Run(stop); });
 		}
+		s_engines[Slot(engine)].store(this, std::memory_order_seq_cst); // the other engine's PokeOther may reach it now
 	}
 
 	~CommandEngine() {
+		// First, while everything is alive: the other engine's workers (still running, the engines are function statics
+		// destroyed one after the other at exit) stop reaching this one, and a PokeOther that already holds the pointer
+		// finishes. seq_cst on both sides (PokeOther counts itself, then loads the pointer; this clears it, then reads
+		// the count): either this sees the poke counted and waits, or the poke sees nullptr. A poke is a few atomics and
+		// notifies, so the wait is short.
+		s_engines[Slot(m_engine)].store(nullptr, std::memory_order_seq_cst);
+		while (s_pokes[Slot(m_engine)].load(std::memory_order_seq_cst) != 0) {
+			std::this_thread::yield();
+		}
 		{
 			std::scoped_lock lock(m_mutex);
 			for (auto& w: m_workers) {
@@ -1806,7 +1821,6 @@ public:
 		}
 		m_cv.notify_all();
 		m_poll_cv.notify_all();
-		s_engines[m_engine == Engine::Amm ? 1 : 0] = nullptr;
 	}
 
 	// (superkeka ecdcf1e4) A worker waiting on the other engine (a counter it writes, a read or map the queue order holds
@@ -1824,10 +1838,20 @@ public:
 			m_poll_cv.notify_one();
 		}
 	}
+	// KYTY_AMPR_CROSS_WAKE=1 (live; off by default, as erewego has it, until measured): a map, a counter write or a
+	// finished read piece wakes the other engine's waiting workers at once. Off: they see it at their next 100 us poll,
+	// as before ecdcf1e4.
 	void PokeOther() const {
-		if (CommandEngine* other = s_engines[m_engine == Engine::Amm ? 0 : 1]; other != nullptr) {
+		static const Common::Live::Int cross_wake("KYTY_AMPR_CROSS_WAKE", 0);
+		if (cross_wake.Get() == 0) {
+			return;
+		}
+		const size_t slot = Slot(m_engine == Engine::Amm ? Engine::Apr : Engine::Amm);
+		s_pokes[slot].fetch_add(1, std::memory_order_seq_cst); // before the load: see ~CommandEngine
+		if (CommandEngine* other = s_engines[slot].load(std::memory_order_seq_cst); other != nullptr) {
 			other->Wake();
 		}
+		s_pokes[slot].fetch_sub(1, std::memory_order_release);
 	}
 
 	void Submit(uint32_t priority, Submission submission) {
@@ -2488,8 +2512,9 @@ private:
 				const auto moved = [&] { return stop.stop_requested() || m_events.load(std::memory_order_acquire) != seen; };
 				// One waiting worker polls (100 us) for a wait to be met (superkeka #68, txjc); the other waiting workers sleep
 				// until an event, or until the poller leaves for work or stops waiting and hands the polling on (HandPoll).
-				// KYTY_APR_ONE_POLLER=0 (live): every waiting worker polls, as before.
-				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 1);
+				// Off by default (erewego: opt-in until it has more game tests); KYTY_APR_ONE_POLLER=1 (live) turns it on.
+				// Off: every waiting worker polls, as before.
+				static const Common::Live::Int one_poller("KYTY_APR_ONE_POLLER", 0);
 				if (waiting && one_poller.Get() == 0) {
 					m_cv.wait_for(lock, std::chrono::microseconds(100), moved);
 				} else if (waiting && !m_polling) {
@@ -2605,7 +2630,10 @@ private:
 	std::mutex                          m_mutex;
 	std::condition_variable             m_cv;
 	std::atomic<uint64_t>               m_events {0};                // Wake()s, for a waiting worker's sleep
-	inline static CommandEngine*        s_engines[2] = {};           // APR, AMM (PokeOther)
+	// APR, AMM (PokeOther): written by the engines' constructors and destructors, read by the other engine's workers.
+	inline static std::atomic<CommandEngine*> s_engines[2] = {};
+	inline static std::atomic<uint32_t>       s_pokes[2]   = {}; // PokeOther calls in progress on each engine
+	static constexpr size_t Slot(Engine engine) { return engine == Engine::Amm ? 1 : 0; }
 	std::condition_variable             m_poll_cv;                   // waiting workers while another one polls
 	bool                                m_polling       = false;     // under m_mutex: a worker polls for a wait
 	uint32_t                            m_poll_sleepers = 0;         // under m_mutex: waiting workers on m_poll_cv
