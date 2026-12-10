@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Local build, test and release of the BC-250 AppImage from this fork's bc250-toolkit branch.
 # Nothing builds on GitHub: the AppImage is built here, tested on the board, and only then published.
+# Every step runs in the existing podman container "kyty-build" (Ubuntu 24.04, ~/src mounted at /src).
 #
 #   ./toolkit-release.sh build         configure + build + install (podman container "kyty-build", Ubuntu 24.04,
 #                                      clang, Qt 6.10.3), same flags as MastaG's CI for the BC-250 fork build
-#   ./toolkit-release.sh hlx           HLX helper, HelixSR, patch files (Arch container with wine, as the CI)
+#   ./toolkit-release.sh hlx           HLX helper, HelixSR, patch files (same container, wineg++ from wine64-tools)
 #   ./toolkit-release.sh appimage      the AppImage + .zsync (updates from this fork) + .sha256, with the CI's checks
 #   ./toolkit-release.sh all           the three above
 #   ./toolkit-release.sh test-install  put it where the BC-250 toolkit installs Kyty (the current one is backed up)
@@ -42,7 +43,7 @@ cmd_build() {
     [ -d "$SRC_ROOT/uapi-host/include" ] || die "missing $SRC_ROOT/uapi-host/include"
     local sha tag dirty=""
     sha=$(git -C "$HERE" rev-parse --short=7 HEAD)
-    git -C "$HERE" diff --quiet HEAD -- . ':!_Build*' || dirty="-dirty"
+    git -C "$HERE" diff --quiet HEAD -- . ':(exclude)_Build*' || dirty="-dirty"
     tag="bc250-toolkit-$(date -u +%Y%m%d-%H%M)-$sha$dirty"
     mkdir -p "$OUT"
     log "build $tag (log: $OUT_REL/build.log)"
@@ -84,9 +85,11 @@ cmd_build() {
 
 cmd_hlx() {
     [ -d "$OUT/install" ] || die "run build first"
-    log "HLX helper, HelixSR and patches (Arch container with wine)..."
-    podman run --rm -v "$HERE:/src" -w /src docker.io/library/archlinux:base-devel bash -euc "
-        pacman -Syu --noconfirm --needed wine libarchive curl > /dev/null
+    log "HLX helper, HelixSR and patches (in $CONTAINER, wineg++ from Ubuntu's wine64-tools)..."
+    in_build "
+        export DEBIAN_FRONTEND=noninteractive
+        command -v wineg++ > /dev/null && command -v bsdtar > /dev/null ||
+            { apt-get update -q && apt-get install -y -q --no-install-recommends wine64-tools libarchive-tools curl; }
         rm -rf $OUT_REL/hlx-extras
         packaging/appimage/hlx-extras.sh $OUT_REL/hlx-extras" > "$OUT/hlx.log" 2>&1 || die "hlx failed — see $OUT_REL/hlx.log"
     log "hlx OK"
