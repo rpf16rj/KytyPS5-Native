@@ -202,9 +202,10 @@ APPID=${SteamAppId:-${SteamGameId:-0}}
 if [ -n "${KYTYPS5_DETACHED:-}" ]; then
 	# The plugins come back first, so that Steam's frontend finds them when it connects to Decky. The
 	# timeout keeps a Decky that does not answer from holding Steam back.
+	# gamescope's MangoHud (mangoapp, stopped below) comes back with Steam.
 	restore_steam() {
 		systemd-run --user --collect --quiet /bin/sh -c \
-			'timeout 90 python3 "$1" enable >> "$2" 2>&1; systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service' \
+			'timeout 90 python3 "$1" enable >> "$2" 2>&1; systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service; systemctl --user start gamescope-mangoapp.service' \
 			sh "$HERE/kytyps5-decky.py" "$LOG"
 	}
 	trap restore_steam EXIT
