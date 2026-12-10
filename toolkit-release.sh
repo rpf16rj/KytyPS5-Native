@@ -72,7 +72,7 @@ cmd_build() {
         for p in clang lld llvm glslang-tools libasound2-dev libdbus-1-dev libgl1-mesa-dev libpulse-dev libudev-dev \
                  libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev \
                  libxrandr-dev libxss-dev libxtst-dev pkg-config wayland-protocols python3-venv git file zsync \
-                 libfontconfig1 libegl1 libxkbcommon-x11-0 libxcb-cursor0; do
+                 libfontconfig1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0; do
             dpkg -s \$p > /dev/null 2>&1 || need+=(\$p)
         done
         [ \${#need[@]} -eq 0 ] || { apt-get update -q && apt-get install -y -q --no-install-recommends \"\${need[@]}\"; }
