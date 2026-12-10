@@ -600,7 +600,17 @@ static const char* BankedName(uint32_t reg, uint32_t sel) {
 
 struct Saved {
 	uint32_t reg, sel, old, set;
+	uint32_t vmid; // compute queue registers: the queue's VMID when it was written (its process)
 };
+
+static int BankOf(uint32_t reg) {
+	for (size_t i = 0; i < sizeof(kBanked) / sizeof(kBanked[0]); i++) {
+		if (kBanked[i].reg == reg) {
+			return kBanked[i].bank;
+		}
+	}
+	return -1;
+}
 
 // Puts one op 10 write back, unless it went to a compute queue that is no longer mapped (its next
 // mapping loads the queue's MQD anyway). The value found first shows whether something rewrote it.
@@ -675,6 +685,233 @@ static int SqKill(int c, uint32_t vmid, uint32_t pasid, uint32_t* word) {
 }
 
 // One connected client. Only a client that issued reports leaves the reporter to be reset.
+// After a resume from S3 the GPU has been powered off: amdgpu programs its own SH_MEM_BASES, GDS and
+// RCIU values again and KFD reloads each queue's MQD, so every PS5 value a running title asked for is
+// gone. The title's work then runs with the wrong apertures, its queue blocks and the title aborts a few
+// seconds after the wake-up. Each client's writes are registered here (under g_hw), and a watcher puts
+// them back once the clock shows the system slept (CLOCK_BOOTTIME ran ahead of CLOCK_MONOTONIC),
+// repeatedly for kResumeSec, since KFD restores the queues some time after the wake-up.
+enum { kClientsMax = 16, kWritesMax = 64 };
+static const double kResumeSec = 30.0;
+struct Write5 {
+	uint32_t reg, value;
+};
+struct ClientRegs {
+	struct Saved*   saved;
+	const uint32_t* nsaved;
+	const uint32_t* rciu_set;
+	struct Write5*  writes; // op 5
+	const uint32_t* nwrites;
+};
+static struct ClientRegs* g_clients[kClientsMax];
+static uint32_t           g_nclients;
+
+static void ClientRegister(struct ClientRegs* r) {
+	for (uint32_t i = 0; i < kClientsMax; i++) {
+		if (g_clients[i] == NULL) {
+			g_clients[i] = r;
+			g_nclients++;
+			return;
+		}
+	}
+}
+
+static void ClientUnregister(struct ClientRegs* r) {
+	for (uint32_t i = 0; i < kClientsMax; i++) {
+		if (g_clients[i] == r) {
+			g_clients[i] = NULL;
+			g_nclients--;
+			return;
+		}
+	}
+}
+
+// Writes back what differs from what the clients set (g_hw held); the number of registers written.
+static unsigned Reapply(void) {
+	unsigned fixed = 0;
+	// The compute queue slots KFD has loaded now (active, VMID 8-15), read once per pass.
+	struct {
+		uint32_t sel, vmid;
+	} slots[64];
+	uint32_t nslots = 0;
+	for (uint32_t me = 1; me <= 2; me++) {
+		for (uint32_t pipe = 0; pipe < 4; pipe++) {
+			for (uint32_t queue = 0; queue < 8; queue++) {
+				const uint32_t sel = kSel | pipe | me << 2 | queue << 8;
+				const uint32_t vm  = RdSel(kHqdVmid, sel) & 0xfu;
+				if (vm >= 8 && (RdSel(kHqdActive, sel) & 1u) != 0) {
+					slots[nslots].sel  = sel;
+					slots[nslots].vmid = vm;
+					nslots++;
+				}
+			}
+		}
+	}
+	for (uint32_t i = 0; i < g_golden_count; i++) {
+		struct Golden* e = &g_golden[i];
+		if (!e->applied) {
+			continue;
+		}
+		const uint32_t cur  = Rd(e->reg);
+		const uint32_t want = (cur & ~e->mask) | (e->value & e->mask);
+		if (cur != want) {
+			Wr(e->reg, want);
+			fprintf(stderr, "kyty-lodhw: resume: golden %s 0x%08x -> 0x%08x\n", e->name, cur, want);
+			fixed++;
+		}
+	}
+	for (uint32_t c = 0; c < kClientsMax; c++) {
+		const struct ClientRegs* r = g_clients[c];
+		if (r == NULL) {
+			continue;
+		}
+		for (uint32_t i = 0; i < *r->nwrites; i++) {
+			const uint32_t cur = Rd(r->writes[i].reg);
+			if (cur != r->writes[i].value) {
+				Wr(r->writes[i].reg, r->writes[i].value);
+				fprintf(stderr, "kyty-lodhw: resume: %s 0x%08x -> 0x%08x\n", WritableName(r->writes[i].reg), cur,
+				        r->writes[i].value);
+				fixed++;
+			}
+		}
+		for (uint32_t i = 0; i < *r->nsaved; i++) {
+			const struct Saved* e    = &r->saved[i];
+			const int           hqd  = BankOf(e->reg) == kHqd && e->vmid >= 8;
+			const char*         name = BankedName(e->reg, e->sel); // a compute queue only once KFD has it back
+			if (name != NULL && (!hqd || (RdSel(kHqdVmid, e->sel) & 0xfu) == e->vmid)) {
+				const uint32_t cur = RdSel(e->reg, e->sel);
+				if (cur != e->set) {
+					WrSel(e->reg, e->sel, e->set);
+					fprintf(stderr, "kyty-lodhw: resume: %s [sel 0x%03x] 0x%08x -> 0x%08x\n", name, e->sel, cur, e->set);
+					fixed++;
+				}
+				continue;
+			}
+			if (!hqd) {
+				continue;
+			}
+			// The queue is not back in its slot: KFD may have loaded it in another one. The bits the
+			// title changed go to every active slot of the same VMID (the same process) missing them.
+			const uint32_t mask = e->old ^ e->set;
+			for (uint32_t k = 0; k < nslots && mask != 0; k++) {
+				if (slots[k].vmid != e->vmid) {
+					continue;
+				}
+				const uint32_t sel  = slots[k].sel;
+				const uint32_t cur  = RdSel(e->reg, sel);
+				const uint32_t want = (cur & ~mask) | (e->set & mask);
+				if (cur != want) {
+					WrSel(e->reg, sel, want);
+					fprintf(stderr, "kyty-lodhw: resume: %s [sel 0x%03x, was 0x%03x] 0x%08x -> 0x%08x\n",
+					        BankedName(e->reg, sel), sel, e->sel, cur, want);
+					fixed++;
+				}
+			}
+		}
+		for (size_t k = 0; k < sizeof(kRciu) / sizeof(kRciu[0]); k++) {
+			const uint32_t entry = kRciu[k].entry;
+			if ((*r->rciu_set & (1u << entry)) == 0) {
+				continue;
+			}
+			const uint32_t want[3] = {kRciu[k].phase0, kRciu[k].mask, kRciu[k].value};
+			uint32_t       now[3];
+			RciuRead(entry, now);
+			if (memcmp(now, want, sizeof(now)) != 0) {
+				RciuWrite(entry, want);
+				fprintf(stderr, "kyty-lodhw: resume: RCIU CAM %u (%s) put back\n", entry, kRciu[k].name);
+				fixed++;
+			}
+		}
+	}
+	return fixed;
+}
+
+// Which compute queue slots KFD has loaded (active, VMID 8-15), and where the clients' queues were.
+static void QueueReport(const char* when) {
+	char     line[1024];
+	size_t   n      = 0;
+	unsigned active = 0;
+	for (uint32_t me = 1; me <= 2; me++) {
+		for (uint32_t pipe = 0; pipe < 4; pipe++) {
+			for (uint32_t queue = 0; queue < 8; queue++) {
+				const uint32_t sel = kSel | pipe | me << 2 | queue << 8;
+				const uint32_t vm  = RdSel(kHqdVmid, sel) & 0xfu;
+				if ((RdSel(kHqdActive, sel) & 1u) != 0 && vm >= 8) {
+					active++;
+					if (n < sizeof(line) - 24) {
+						n += (size_t)snprintf(line + n, sizeof(line) - n, " 0x%03x/v%u", sel, vm);
+					}
+				}
+			}
+		}
+	}
+	line[n] = 0;
+	fprintf(stderr, "kyty-lodhw: resume %s: %u KFD queue slots active:%s\n", when, active, active ? line : " none");
+	n = 0;
+	for (uint32_t c = 0; c < kClientsMax; c++) {
+		const struct ClientRegs* r = g_clients[c];
+		for (uint32_t i = 0; r != NULL && i < *r->nsaved; i++) {
+			const struct Saved* e = &r->saved[i];
+			if (BankOf(e->reg) != kHqd || n >= sizeof(line) - 24 || (i > 0 && r->saved[i - 1].sel == e->sel)) {
+				continue;
+			}
+			n += (size_t)snprintf(line + n, sizeof(line) - n, " 0x%03x/v%u", e->sel, e->vmid);
+		}
+	}
+	line[n] = 0;
+	if (n != 0) {
+		fprintf(stderr, "kyty-lodhw: resume %s: the clients' queues were at:%s\n", when, line);
+	}
+}
+
+static double ClockSec(clockid_t id) {
+	struct timespec t;
+	clock_gettime(id, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void* ResumeWatch(void* arg) {
+	(void)arg;
+	double   asleep = ClockSec(CLOCK_BOOTTIME) - ClockSec(CLOCK_MONOTONIC);
+	double   until  = 0.0;
+	unsigned total = 0, passes = 0;
+	for (;;) {
+		pthread_mutex_lock(&g_hw);
+		const uint32_t clients = g_nclients;
+		pthread_mutex_unlock(&g_hw);
+		const double now   = ClockSec(CLOCK_MONOTONIC);
+		const double slept = ClockSec(CLOCK_BOOTTIME) - now;
+		if (slept - asleep > 0.5) {
+			fprintf(stderr, "kyty-lodhw: resumed after %.1f s asleep, %u client(s)%s\n", slept - asleep, clients,
+			        clients != 0 ? ": putting their PS5 registers back" : "");
+			if (clients != 0) {
+				until  = now + kResumeSec;
+				total  = 0;
+				passes = 0;
+			}
+		}
+		asleep = slept;
+		if (until != 0.0) {
+			pthread_mutex_lock(&g_hw);
+			if (passes == 0 || passes == 50 || passes == 250) { // at once, after ~1 s and ~5 s
+				QueueReport(passes == 0 ? "at once" : passes == 50 ? "after 1 s" : "after 5 s");
+			}
+			total += Reapply();
+			if (now >= until) {
+				QueueReport("at the end");
+			}
+			pthread_mutex_unlock(&g_hw);
+			passes++;
+			if (now >= until) {
+				fprintf(stderr, "kyty-lodhw: resume: %u registers put back in %u passes over %.0f s\n", total, passes, kResumeSec);
+				until = 0.0;
+			}
+		}
+		usleep(clients != 0 ? 20000 : 250000);
+	}
+	return NULL;
+}
+
 static void* Client(void* arg) {
 	const int     c       = (int)(intptr_t)arg;
 	unsigned long reports = 0, failures = 0;
@@ -684,6 +921,12 @@ static void* Client(void* arg) {
 	uint32_t      rciu_old[kRciuEntries][3];
 	uint32_t      rciu_set = 0; // entries op 15 changed, put back at disconnect
 	int           gfxoff_held = 0; // op 16 asked to keep GFX powered
+	struct Write5 writes[kWritesMax];
+	uint32_t      nwrites = 0;
+	struct ClientRegs regs = {saved, &nsaved, &rciu_set, writes, &nwrites};
+	pthread_mutex_lock(&g_hw);
+	ClientRegister(&regs);
+	pthread_mutex_unlock(&g_hw);
 	for (;;) {
 		struct {
 			uint32_t op, size;
@@ -739,6 +982,16 @@ static void* Client(void* arg) {
 				const uint32_t old = Rd(q.size);
 				rep.status         = Wr(q.size, (uint32_t)q.va);
 				rep.value          = Rd(q.size);
+				if (rep.status == 0) {
+					uint32_t i = 0;
+					while (i < nwrites && writes[i].reg != q.size) {
+						i++;
+					}
+					if (i < kWritesMax) {
+						writes[i] = (struct Write5) {q.size, (uint32_t)q.va};
+						nwrites += i == nwrites;
+					}
+				}
 				fprintf(stderr, "kyty-lodhw: %s 0x%08x -> 0x%08x (reads 0x%08x)\n", name, old, (uint32_t)q.va, rep.value);
 			}
 		} else if (q.op == 6) {
@@ -788,7 +1041,10 @@ static void* Client(void* arg) {
 				const uint32_t old  = RdSel(q.size, sel);
 				const uint32_t want = (old & ~mask) | ((uint32_t)q.va & mask);
 				if (i == nsaved) {
-					saved[nsaved++] = (struct Saved) {q.size, sel, old, want};
+					saved[nsaved++] = (struct Saved) {q.size, sel, old, want, 0};
+					if (BankOf(q.size) == kHqd) {
+						saved[i].vmid = RdSel(kHqdVmid, sel) & 0xfu;
+					}
 				}
 				saved[i].set = want;
 				rep.status   = want != old ? WrSel(q.size, sel, want) : 0;
@@ -884,6 +1140,9 @@ static void* Client(void* arg) {
 		}
 	}
 	close(c);
+	pthread_mutex_lock(&g_hw);
+	ClientUnregister(&regs);
+	pthread_mutex_unlock(&g_hw);
 	if (gfxoff_held) {
 		pthread_mutex_lock(&g_hw);
 		if (--g_gfxoff_holders == 0) {
@@ -957,6 +1216,12 @@ int main(int argc, char** argv) {
 	}
 	globfree(&g);
 	LoadGolden();
+	{
+		pthread_t t;
+		if (pthread_create(&t, NULL, ResumeWatch, NULL) == 0) {
+			pthread_detach(t);
+		}
+	}
 	{
 		const char* v = getenv("KYTY_LODHW_PAD_GRAB");
 		pthread_t   t;
