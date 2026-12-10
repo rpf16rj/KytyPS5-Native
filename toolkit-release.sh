@@ -69,7 +69,7 @@ cmd_build() {
     in_build "
         export DEBIAN_FRONTEND=noninteractive
         need=()
-        for p in clang lld glslang-tools libasound2-dev libdbus-1-dev libgl1-mesa-dev libpulse-dev libudev-dev \
+        for p in clang lld llvm glslang-tools libasound2-dev libdbus-1-dev libgl1-mesa-dev libpulse-dev libudev-dev \
                  libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev \
                  libxrandr-dev libxss-dev libxtst-dev pkg-config wayland-protocols python3-venv git file zsync \
                  libfontconfig1 libegl1 libxkbcommon-x11-0 libxcb-cursor0; do
@@ -87,6 +87,8 @@ cmd_build() {
             git -C \"\$d\" checkout -q -- . && git -C \"\$d\" clean -qfd
         done
         rm -f $OUT_REL/linux/_deps/*-subbuild/*-populate-prefix/src/*-populate-stamp/*-populate-patch
+        # A cached NOTFOUND (llvm-ar for LTO) survives a later install of the tool: drop those entries.
+        [ -f $OUT_REL/linux/CMakeCache.txt ] && sed -i '/-NOTFOUND\$/d' $OUT_REL/linux/CMakeCache.txt
         F='-march=x86-64-v3 -mtune=znver2 -isystem /src/uapi-host/include'
         CFLAGS=\"\$F\" CXXFLAGS=\"\$F\" cmake -S . -B $OUT_REL/linux -G Ninja \
             -DKYTY_NATIVE_UPSCALER=ON \
