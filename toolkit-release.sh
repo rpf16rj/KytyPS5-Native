@@ -6,7 +6,7 @@
 #   ./toolkit-release.sh sync          merge MastaG's latest bc250 into bc250-toolkit and push it (build does it first)
 #   ./toolkit-release.sh build         configure + build + install (podman container "kyty-build", Ubuntu 24.04,
 #                                      clang, Qt 6.10.3), same flags as MastaG's CI for the BC-250 fork build
-#   ./toolkit-release.sh hlx           HLX helper, HelixSR, patch files (same container, wineg++ from wine64-tools)
+#   ./toolkit-release.sh hlx           HLX helper, HelixSR, patch files (same container, WineHQ stable's headers + wineg++)
 #   ./toolkit-release.sh appimage      the AppImage + .zsync (updates from this fork) + .sha256, with the CI's checks
 #   ./toolkit-release.sh all           the three above
 #   ./toolkit-release.sh test-install  put it where the BC-250 toolkit installs Kyty (the current one is backed up)
@@ -113,11 +113,34 @@ cmd_build() {
 
 cmd_hlx() {
     [ -d "$OUT/install" ] || die "run build first"
-    log "HLX helper, HelixSR and patches (in $CONTAINER, wineg++ from Ubuntu's wine64-tools)..."
+    log "HLX helper, HelixSR and patches (in $CONTAINER, WineHQ stable)..."
     in_build "
         export DEBIAN_FRONTEND=noninteractive
-        command -v wineg++ > /dev/null && command -v bsdtar > /dev/null ||
-            { apt-get update -q && apt-get install -y -q --no-install-recommends wine64-tools libarchive-tools curl; }
+        # The helper needs a current Wine (Ubuntu's 9.0 headers lack IID_PPV_ARGS): WineHQ's wine-stable-dev
+        # (headers + import libs in /opt/wine-stable) plus winegcc/winebuild built from the same Wine release,
+        # since WineHQ's packages do not ship them. Done once; the container keeps it.
+        export PATH=/opt/wine-stable/bin:\$PATH
+        if ! command -v wineg++ > /dev/null || ! command -v bsdtar > /dev/null; then
+            apt-get update -q && apt-get install -y -q --no-install-recommends ca-certificates curl g++ make flex bison \
+                xz-utils libarchive-tools
+            mkdir -pm755 /etc/apt/keyrings
+            curl -fsSL -o /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+            curl -fsSL -o /etc/apt/sources.list.d/winehq-noble.sources \
+                https://dl.winehq.org/wine-builds/ubuntu/dists/noble/winehq-noble.sources
+            dpkg --add-architecture i386 && apt-get update -q
+            apt-get install -y -q --no-install-recommends wine-stable-dev
+            v=\$(dpkg-query -W -f='\${Version}' wine-stable-dev | cut -d. -f1,2)   # 11.0.0.0~noble-1 -> 11.0
+            mkdir -p /opt/wine-src && cd /opt/wine-src
+            curl -fsSL -o wine-\$v.tar.xz https://dl.winehq.org/wine/source/\${v%%.*}.0/wine-\$v.tar.xz
+            rm -rf wine-\$v && tar xf wine-\$v.tar.xz && cd wine-\$v
+            ./configure -q --prefix=/opt/wine-stable --enable-win64 --without-x --without-freetype --without-mingw \
+                --disable-tests
+            make -j\$(nproc) tools/winegcc/winegcc tools/winebuild/winebuild
+            install -Dm755 tools/winegcc/winegcc /opt/wine-stable/bin/winegcc
+            install -Dm755 tools/winebuild/winebuild /opt/wine-stable/bin/winebuild
+            ln -sf winegcc /opt/wine-stable/bin/wineg++
+            cd /src/KytyPS5-Native
+        fi
         rm -rf $OUT_REL/hlx-extras
         packaging/appimage/hlx-extras.sh $OUT_REL/hlx-extras" > "$OUT/hlx.log" 2>&1 || die "hlx failed — see $OUT_REL/hlx.log"
     log "hlx OK"
