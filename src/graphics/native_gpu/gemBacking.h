@@ -676,6 +676,36 @@ public:
 		}();
 		return on;
 	}
+	// BC-250 toolkit: mmap(nullptr, ...) of `fd` at a 2 MiB-aligned address. The kernel picks DRM and memfd
+	// addresses without THP alignment, so a buffer mapped whole (offset 0) usually starts mid-2 MiB and no 2 MiB
+	// extent of it is congruent with the buffer: amdgpu's 2 MiB CPU fault (bc250_huge_fault, "offset not congruent")
+	// and shmem THP then never apply. Reserve size + 2 MiB of address space, map over its aligned part, give the
+	// rest back. Mappings under 2 MiB, and KYTY_GUEST_THP=0, take the kernel's address as before.
+	static void* MmapAligned2M(uint64_t size, int prot, int fd, off_t offset) {
+		constexpr uint64_t kHuge = uint64_t {2} << 20;
+		if (!GuestThp() || size < kHuge) {
+			return ::mmap(nullptr, size, prot, MAP_SHARED, fd, offset);
+		}
+		void* res = ::mmap(nullptr, size + kHuge, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (res == MAP_FAILED) {
+			return ::mmap(nullptr, size, prot, MAP_SHARED, fd, offset);
+		}
+		auto* const base    = static_cast<uint8_t*>(res);
+		auto* const aligned = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(base) + kHuge - 1) & ~uintptr_t {kHuge - 1});
+		void* const p       = ::mmap(aligned, size, prot, MAP_SHARED | MAP_FIXED, fd, offset);
+		if (p == MAP_FAILED) {
+			::munmap(base, size + kHuge);
+			return ::mmap(nullptr, size, prot, MAP_SHARED, fd, offset);
+		}
+		if (aligned > base) {
+			::munmap(base, static_cast<size_t>(aligned - base));
+		}
+		if (aligned + size < base + size + kHuge) {
+			::munmap(aligned + size, static_cast<size_t>(base + size + kHuge - (aligned + size)));
+		}
+		return p;
+	}
+
 	static void AdviseGuestThp(void* addr, uint64_t len) {
 		if (!GuestThp() || len < (uint64_t {2} << 20)) {
 			return;
@@ -712,7 +742,7 @@ public:
 			delete self;
 			return nullptr;
 		}
-		void* alias = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, self->m_mem_fd, 0);
+		void* alias = MmapAligned2M(size, PROT_READ | PROT_WRITE, self->m_mem_fd, 0);
 		if (alias == MAP_FAILED) {
 			std::fprintf(stderr, "GemBacking: alias of %llu MiB failed: %s\n",
 			             static_cast<unsigned long long>(size / (1024 * 1024)), std::strerror(errno));
@@ -3635,8 +3665,8 @@ private:
 
 	// The whole of `bo` read-write at an address of the kernel's choice, or nullptr.
 	[[nodiscard]] uint8_t* MapBoWhole(const Bo& bo, uint64_t bo_size) const {
-		void* p = ::mmap(nullptr, bo_size, PROT_READ | PROT_WRITE, MAP_SHARED, bo.dmabuf_fd >= 0 ? bo.dmabuf_fd : m_drm_fd,
-		                 static_cast<off_t>(bo.dmabuf_fd >= 0 ? 0 : bo.mmap_offset));
+		void* p = MmapAligned2M(bo_size, PROT_READ | PROT_WRITE, bo.dmabuf_fd >= 0 ? bo.dmabuf_fd : m_drm_fd,
+		                        static_cast<off_t>(bo.dmabuf_fd >= 0 ? 0 : bo.mmap_offset));
 		return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
 	}
 
