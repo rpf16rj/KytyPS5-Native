@@ -10,3 +10,7 @@ CMakeUserPresets.json
 # Python bytecode
 __pycache__/
 *.pyc
+
+# toolkit-release.sh output and local build logs
+/_Build-release/
+/_Build.*.log

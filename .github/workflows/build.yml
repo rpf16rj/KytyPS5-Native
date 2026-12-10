@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
   push:
     # main and master publish the stable release, dev the nightly prerelease; in MastaG/KytyPS5-Native, bc250
-    # publishes the BC-250 AppImage (jobs appimage and release-bc250); in a fork, bc250-toolkit does.
-    branches: [ main, master, dev, bc250, bc250-toolkit ]
+    # publishes the BC-250 AppImage (jobs appimage and release-bc250).
+    branches: [ main, master, dev, bc250 ]
   # No pull_request trigger: pull requests come from forks, which cannot run this workflow here (every run failed
   # before its first job). A merge into bc250 builds and publishes; a PR can still be built by hand.
 
@@ -19,7 +19,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # The BC-250 fork builds what its AppImage and the kytyps5-native-git package ship: the native upscaler and
   # frame generation, for the BC-250's Zen 2 CPU.
-  KYTY_FORK_BC250: ${{ endsWith(github.repository, '/KytyPS5-Native') && '1' || '' }}
+  KYTY_FORK_BC250: ${{ github.repository == 'MastaG/KytyPS5-Native' && '1' || '' }}
 
 jobs:
   metadata:
@@ -37,10 +37,6 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/bc250 ]; then
             echo "channel=bc250" >> "$GITHUB_OUTPUT"
             echo "value=bc250-nightly-$(date -u +'%Y%m%d-%H%M')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_REF" = refs/heads/bc250-toolkit ]; then
-            # The BC-250 toolkit fork (MastaG's bc250 + the toolkit's changes): its own tags and notes.
-            echo "channel=bc250" >> "$GITHUB_OUTPUT"
-            echo "value=bc250-toolkit-$(date -u +'%Y%m%d-%H%M')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           elif [ "$GITHUB_REF" = refs/heads/dev ]; then
             echo "channel=nightly" >> "$GITHUB_OUTPUT"
             echo "value=nightly-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
@@ -218,7 +214,7 @@ jobs:
 
   appimage:
     name: Build the BC-250 AppImage
-    if: endsWith(github.repository, '/KytyPS5-Native')
+    if: github.repository == 'MastaG/KytyPS5-Native'
     needs: [metadata, linux]
     runs-on: ubuntu-24.04
 
@@ -251,7 +247,7 @@ jobs:
         shell: bash
         env:
           HLX_EXTRAS: _Build/hlx-extras
-          UPDATE_INFO: gh-releases-zsync|${{ github.repository_owner }}|KytyPS5-Native|latest|KytyPS5-Native-x86_64.AppImage.zsync
+          UPDATE_INFO: gh-releases-zsync|MastaG|KytyPS5-Native|latest|KytyPS5-Native-x86_64.AppImage.zsync
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes zsync
@@ -287,9 +283,8 @@ jobs:
   release-bc250:
     name: Release the BC-250 AppImage
     if: >-
-      endsWith(github.repository, '/KytyPS5-Native') &&
-      ((github.repository == 'MastaG/KytyPS5-Native' && github.ref == 'refs/heads/bc250') ||
-       (github.repository != 'MastaG/KytyPS5-Native' && github.ref == 'refs/heads/bc250-toolkit')) &&
+      github.repository == 'MastaG/KytyPS5-Native' &&
+      github.ref == 'refs/heads/bc250' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       needs.appimage.result == 'success'
     needs: [metadata, appimage]
@@ -315,34 +310,17 @@ jobs:
       - name: Release notes
         shell: bash
         run: |
-          # MastaG's bc250: packaging/appimage/RELEASE-NOTES.md + the commits since the last bc250 nightly.
-          # A fork's bc250-toolkit: its own notes (RELEASE-NOTES-toolkit.md), the fork's own commits on top
-          # of MastaG's bc250, and the commits since its last bc250-toolkit release.
-          if [ "$GITHUB_REF" = refs/heads/bc250-toolkit ]; then
-            prefix=bc250-toolkit- notes_src=packaging/appimage/RELEASE-NOTES-toolkit.md
-          else
-            prefix=bc250-nightly- notes_src=packaging/appimage/RELEASE-NOTES.md
-          fi
-          echo "PREFIX=$prefix" >> "$GITHUB_ENV"
+          # The notes: what users need (packaging/appimage/RELEASE-NOTES.md), then the commits since the last release.
           prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName \
-                   --jq "[.[] | select(.tagName | startswith(\"$prefix\"))][0].tagName // \"\"")
+                   --jq '[.[] | select(.tagName | startswith("bc250-nightly-"))][0].tagName // ""')
           {
-            sed -e "s|@VERSION@|$RELEASE_NAME|g" -e "s|@REPOSITORY@|$GITHUB_REPOSITORY|g" "$notes_src"
+            sed "s|@VERSION@|$RELEASE_NAME|g" packaging/appimage/RELEASE-NOTES.md
             echo
-            if [ "$prefix" = bc250-toolkit- ] &&
-               git fetch -q https://github.com/MastaG/KytyPS5-Native.git bc250:refs/remotes/upstream/bc250; then
-              echo "## Changes on top of MastaG's bc250"
-              echo
-              git log --no-merges --format='- %s (%h)' "refs/remotes/upstream/bc250..$GITHUB_SHA" | head -n 80
-              echo
-              echo "Based on MastaG's bc250 at $(git rev-parse --short refs/remotes/upstream/bc250)."
-              echo
-            fi
             if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" > /dev/null; then
               echo "## Changes since $prev"
               echo
               git log --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA" | head -n 80
-            elif [ "$prefix" = bc250-nightly- ]; then
+            else
               echo "## Changes"
               echo
               echo "First AppImage release. The bc250 branch's changes: [docs/BC250-CHANGES.md](https://github.com/$GITHUB_REPOSITORY/blob/bc250/docs/BC250-CHANGES.md)."
@@ -358,14 +336,14 @@ jobs:
             --notes-file notes.md \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "KytyPS5-Native BC-250 $RELEASE_NAME$([ "$PREFIX" = bc250-toolkit- ] && echo ' (toolkit)')"
+            --title "KytyPS5-Native BC-250 $RELEASE_NAME"
 
       - name: Prune old releases
         shell: bash
         run: |
-          # The 10 newest releases of this channel stay; older ones go with their tags.
+          # The 10 newest bc250 nightlies stay; older ones go with their tags.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.tag_name | startswith(\"$PREFIX\")) | [.created_at, .tag_name] | @tsv" |
+            --jq '.[] | select(.tag_name | startswith("bc250-nightly-")) | [.created_at, .tag_name] | @tsv' |
             sort -r | tail -n +11 | cut -f2 |
             while read -r tag; do
               echo "removing $tag"
