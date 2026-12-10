@@ -216,6 +216,19 @@ uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
 	       (compute ? (1u << 1u) : 0u);
 }
 
+// Inline bulk append of dwords (avoids out-of-line std::vector<uint32_t>::_M_range_insert).
+inline void AppendDwords(std::vector<uint32_t>& dst, const uint32_t* src, size_t count) {
+	if (count == 0) {
+		return;
+	}
+	const size_t at = dst.size();
+	if (at + count > dst.capacity()) {
+		dst.reserve(std::max(at + count, dst.capacity() * 2u));
+	}
+	dst.resize(at + count);
+	std::memcpy(dst.data() + at, src, count * sizeof(uint32_t));
+}
+
 void EmitSet(std::vector<uint32_t>& ib, uint32_t op, uint32_t offset, uint32_t value, bool compute) {
 	ib.push_back(Pkt3(op, 2, compute));
 	ib.push_back(offset);
@@ -355,19 +368,19 @@ bool LabelEventOk(uint32_t event) {
 // label the same buffer waits on is a GPU sync: its write-back is taken off again once that wait is
 // seen (StripLabelWriteBack), and the data reaches memory with the next label that keeps one or the
 // segment's tracker store. KYTY_NATIVE_GPU_LABEL_WB (live, read per buffer translated): 1 every label (as before),
-// 0 none, 2 (unset) all but the GPU-waited ones, 3 as 2 and also the labels a GPU wait of another buffer or queue was
-// seen on before (GpuWaitedLabels). The freezes with 0 came before the title's shared memory (type 12) mapped
+// 0 none, 2 (unset) all but the GPU-waited ones. The freezes with 0 came before the title's shared memory (type 12) mapped
 // C_RW_S as on the PS5 (GemBacking::CoherentTypes); with it, 0 leaves only the title's own cache actions, the PS5's form.
 int LabelWriteBackMode() {
 	static const Common::Live::Int mode("KYTY_NATIVE_GPU_LABEL_WB", 2);
 	const int v = mode.Get();
-	return v == 0 ? 0 : (v == 1 ? 1 : (v == 3 ? 3 : 2));
+	return v == 0 ? 0 : (v == 1 ? 1 : 2);
 }
+bool LabelWriteBack() { return LabelWriteBackMode() != 0; }
 // The write-back bits LabelEventCntl added to `guest_event` that a GPU-waited label can drop: GL2_WB,
 // and GLM_WB unless the guest's own GL2_WB or GLM_INV still needs it (the metadata cache is written
-// back whenever GL2 is, or dropped). `mode`: LabelWriteBackMode() as the buffer's translation read it.
-uint32_t StrippableWriteBack(uint32_t guest_event, uint32_t event, int mode) {
-	if (mode < 2 || event == kFlushEventCntl) {
+// back whenever GL2 is, or dropped).
+uint32_t StrippableWriteBack(uint32_t guest_event, uint32_t event) {
+	if (LabelWriteBackMode() != 2 || event == kFlushEventCntl) {
 		return 0u;
 	}
 	uint32_t strip = event & ~guest_event & kGcrGl2Wb;
@@ -376,60 +389,6 @@ uint32_t StrippableWriteBack(uint32_t guest_event, uint32_t event, int mode) {
 	}
 	return strip;
 }
-// Labels a GPU wait of another buffer or queue was seen on (wait_mem: no write of the waiting buffer decides it, and
-// the GPU waits): GPU-to-GPU syncs, whose waiters read the label and the results before it through GL2, like the
-// labels a wait of the same buffer takes the write-backs off in mode 2. With KYTY_NATIVE_GPU_LABEL_WB=3 their later
-// releases go without the added write-backs from the start; the results still reach memory with the next label that
-// keeps them or the segment's tracker store. Learned in every mode, so a switch to 3 acts at once. Process-wide (the
-// gfx and compute translators share it), lock-free, fixed size: a full table learns no more, which only keeps
-// write-backs. A 64-bit wait is kept as its address | 1 (labels are 4-byte aligned).
-class GpuWaitedLabels {
-public:
-	static void Note(uint64_t addr, bool wide) {
-		const uint64_t key = wide ? (addr | 1u) : addr;
-		if (addr == 0) {
-			return;
-		}
-		for (uint32_t i = 0, slot = Slot(key); i < kProbes; i++, slot = (slot + 1u) & (kSlots - 1u)) {
-			uint64_t cur = s_slots[slot].load(std::memory_order_relaxed);
-			if (cur == 0 && s_slots[slot].compare_exchange_strong(cur, key, std::memory_order_relaxed)) {
-				s_count.fetch_add(1, std::memory_order_relaxed);
-				return;
-			}
-			if (cur == key) {
-				return; // known (or another translator just noted it)
-			}
-		}
-	}
-	// Whether a release of `bytes` (4 or 8) at `addr` writes a label such a wait read: the same dword, a 64-bit wait
-	// over it, or for a 64-bit release a 32-bit wait on either half.
-	static bool Covers(uint64_t addr, uint32_t bytes) {
-		if (bytes == 8u) {
-			return Has(addr | 1u) || Has(addr) || Has(addr + 4u);
-		}
-		return Has(addr) || Has((addr & ~7ull) | 1u);
-	}
-	static uint32_t Count() { return s_count.load(std::memory_order_relaxed); }
-
-private:
-	static constexpr uint32_t kSlots  = 1u << 15u;
-	static constexpr uint32_t kProbes = 32u;
-	static uint32_t           Slot(uint64_t key) { return static_cast<uint32_t>(((key >> 2u) * 0x9E3779B97F4A7C15ull) >> 49u); }
-	static bool               Has(uint64_t key) {
-		for (uint32_t i = 0, slot = Slot(key); i < kProbes; i++, slot = (slot + 1u) & (kSlots - 1u)) {
-			const uint64_t cur = s_slots[slot].load(std::memory_order_relaxed);
-			if (cur == key) {
-				return true;
-			}
-			if (cur == 0) {
-				return false;
-			}
-		}
-		return false;
-	}
-	static inline std::array<std::atomic<uint64_t>, kSlots> s_slots {};
-	static inline std::atomic<uint32_t>                     s_count {0};
-};
 // Releases as the title wrote them (1.11): whether the CPU sees a label while the GPU job still runs is up to the
 // release's CACHE_POLICY, not its DST_SEL. With STREAM, NOA or BYPASS the label written to L2 (DST_SEL 1, as
 // libSceAgc writes them) reaches the CPU within ~30 us, 32- or 64-bit, on the gfx ring and on compute; with LRU it
@@ -503,10 +462,9 @@ bool EndOfShaderEvent(uint32_t event) {
 	return (type == 0x2fu || type == 0x30u) && ((event >> 8u) & 0xfu) == 6u;
 }
 
-// `write_back`: LabelWriteBackMode() != 0, as the buffer's translation read it.
-uint32_t LabelEventCntl(uint32_t guest_event, bool write_back) {
+uint32_t LabelEventCntl(uint32_t guest_event) {
 	const uint32_t event =
-	    (guest_event & (0x3fu | 0xf00u | kReleaseGcrMask | kReleasePolicy)) | (write_back ? kGcrGlmWb | kGcrGl2Wb : 0u);
+	    (guest_event & (0x3fu | 0xf00u | kReleaseGcrMask | kReleasePolicy)) | (LabelWriteBack() ? kGcrGlmWb | kGcrGl2Wb : 0u);
 	return !FullLabelFlush() && LabelEventOk(event) ? event : kFlushEventCntl;
 }
 
@@ -2299,7 +2257,10 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 				pieces->push_back({at, len, va});
 			}
 		}
-		out->insert(out->end(), in.begin() + static_cast<std::ptrdiff_t>(run), in.begin() + static_cast<std::ptrdiff_t>(to));
+		if (out->empty() && out->capacity() < in.size() + (in.size() >> 2u)) {
+			out->reserve(std::min<size_t>(kMaxDwords, std::max<size_t>(in.size() + (in.size() >> 2u), 4096u)));
+		}
+		AppendDwords(*out, in.data() + run, len);
 		run = to;
 		return true;
 	};
@@ -2320,7 +2281,9 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 			return stop("packet past the end", dw);
 		}
 		const uint32_t op = (header >> 8u) & 0xffu;
-		conds.erase(std::remove_if(conds.begin(), conds.end(), [&](const CondRange& c) { return dw >= c.end; }), conds.end());
+		if (!conds.empty()) {
+			conds.erase(std::remove_if(conds.begin(), conds.end(), [&](const CondRange& c) { return dw >= c.end; }), conds.end());
+		}
 		if ((header >> 30u) == 3u && op == IT_COND_EXEC && len == 5) {
 			conds.push_back({out->size() + (dw - run) + 4u, dw + len + (in[dw + 4] & 0x3fffu)});
 		}
@@ -2788,10 +2751,6 @@ void SetCpShadowValidation(uint64_t va) {
 
 void SetMemSemaphoreValidation(bool asis) {
 	g_mem_semaphore_asis.store(asis, std::memory_order_relaxed);
-}
-
-uint32_t GpuWaitedLabelCount() {
-	return GpuWaitedLabels::Count();
 }
 
 void EmitCpShadowOff(std::vector<uint32_t>& ib) {
@@ -3266,7 +3225,7 @@ void Pm4Translator::EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& 
 	// processes draw on this ring between our submissions and leave theirs behind.
 	// KYTY_NATIVE_GPU_CP_STATE: mask of what is replayed, 1 index type, 2 NUM_INSTANCES, 4 INDEX_BASE and
 	// INDEX_BUFFER_SIZE once the title has sent them, 0x10 also libSceAgc's start values of those two
-	// (base 0, size 0xFFFFFFFF), 8 SET_BASE (0 leaves it to the title). 0x10 is off by default: Dead Cells
+	// (base 0, size 0xFFFFFFFF), 8 the SET_BASEs (0 leaves them to the title). 0x10 is off by default: Dead Cells
 	// never binds an index buffer (it draws with DRAW_INDEX_2), and with base 0 / size 0xFFFFFFFF at the
 	// start of every IB the gfx ring hung at its level load in 4 of 6 runs (0 of 7 without).
 	static const uint32_t cp_state = [] {
@@ -3292,6 +3251,13 @@ void Pm4Translator::EmitPreambleState(std::vector<uint32_t>& ib, const RegFile& 
 		ib.push_back(1u);
 		ib.push_back(static_cast<uint32_t>(cp.draw_base));
 		ib.push_back(static_cast<uint32_t>(cp.draw_base >> 32u));
+		// The dispatch base is a second one, set by its own shader type.
+		if (cp.dispatch_set) {
+			ib.push_back(Pkt3(IT_SET_BASE, 3, true));
+			ib.push_back(1u);
+			ib.push_back(static_cast<uint32_t>(cp.dispatch_base));
+			ib.push_back(static_cast<uint32_t>(cp.dispatch_base >> 32u));
+		}
 	}
 }
 
@@ -3621,12 +3587,12 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	const bool     span_timed = m_time_pairs != 0;
 	const uint64_t span_pair  = m_time_span_va + 16ull * (m_time_spans % (m_time_pairs != 0 ? m_time_pairs : 1u));
 	const uint64_t span_waits = m_time_waits; // GpuSpanInfo: this buffer's timed waits start here
+	uint32_t       wait_mark_draws = 0, wait_mark_dispatches = 0; // GpuWaitInfo: at this buffer's previous timed wait
+	GpuWaitInfo    wait_cs; // and the buffer's last dispatch
 	if (span_timed) {
 		EmitClockCopy(body, span_pair, m_compute_ring);
 	}
 	Pm4TranslateStats stats;
-	// KYTY_NATIVE_GPU_LABEL_WB once per buffer (SetLabelWriteBackMode overrides it).
-	const int wb_mode = m_label_wb_mode >= 0 ? m_label_wb_mode : LabelWriteBackMode();
 
 	// A scratch copy of the shadow so a refusal mid-DCB does not leave it half-updated.
 	// (Unknown packets are collected in r.unknown_ops and refuse the DCB once the walk is done.)
@@ -4639,29 +4605,23 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 			stats.pfp_syncs_emitted++;
 		}
 	};
-	// Pm4CpDrawState::dispatch_base: the PS5's CP keeps the indirect draw base apart from the gfx ring's dispatch base,
-	// picked by SET_BASE's shader type, and the BC-250's keeps one. A title's compute SET_BASE between its graphics
-	// one and its indirect draws moved those draws onto the dispatch arguments: counts in the billions, a draw that
-	// never ends. So each indirect draw, and a gfx-ring DISPATCH_INDIRECT once the title has set a compute base, gets
-	// its own base put back right before it. KYTY_NATIVE_GPU_TYPED_BASES=0 leaves the title's SET_BASE as the only one.
-	static const bool typed_bases = [] {
-		const char* e = std::getenv("KYTY_NATIVE_GPU_TYPED_BASES");
-		return e == nullptr || e[0] != '0';
-	}();
-	auto set_typed_base = [&](bool compute) {
-		const uint64_t base = compute ? cp.dispatch_base : cp.draw_base;
-		if (!typed_bases || m_compute_ring || (compute ? !cp.dispatch_set : base == 0)) {
+	// Pm4CpDrawState::dispatch_base: the CP keeps the indirect draw base apart from the gfx ring's dispatch base, each
+	// set by a SET_BASE of its shader type, so a title's SET_BASEs and the indirect draws and dispatches after them run
+	// as written, and a job's preamble puts both bases back (EmitPreambleState). The multi draws, which no probe covers,
+	// still get the draw base right before them.
+	auto set_draw_base = [&]() {
+		if (m_compute_ring || cp.draw_base == 0) {
 			return;
 		}
-		body.push_back(Pkt3(IT_SET_BASE, 3, compute));
+		body.push_back(Pkt3(IT_SET_BASE, 3, false));
 		body.push_back(1u);
-		body.push_back(static_cast<uint32_t>(base));
-		body.push_back(static_cast<uint32_t>(base >> 32u));
+		body.push_back(static_cast<uint32_t>(cp.draw_base));
+		body.push_back(static_cast<uint32_t>(cp.draw_base >> 32u));
 		stats.set_base_typed++;
 	};
 	// The argument base a draw (or a gfx-ring dispatch) reads, for logs and references.
 	auto args_base = [&](bool compute) -> uint64_t {
-		if (!typed_bases || m_compute_ring) {
+		if (m_compute_ring) {
 			return log_set_base;
 		}
 		if (compute) {
@@ -4801,17 +4761,81 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 		uint32_t strip    = 0;
 	};
 	std::vector<LabelRelease> label_releases;
+	// A release whose added write-backs would all come off again runs as the title wrote it, from the title's buffer,
+	// instead of as a copy that differs for a while: the wait that takes them off is looked up ahead (waited_ahead).
+	// `wait_dw` is that wait; one that turns out not to take them off (the GPU does not run it, another write decides
+	// it) gets them back right behind it, as a flush of its own (late_write_backs). Holds the releases whose wait
+	// is still ahead.
+	struct LabelAhead {
+		size_t   write   = 0; // its entry in local_writes
+		uint32_t wait_dw = 0;
+		uint32_t event   = 0; // the title's event dword
+	};
+	std::vector<LabelAhead> labels_ahead;
+	// The wait of this buffer, among the few packets after dword `from`, that the label write `lw` (not yet in
+	// local_writes) will decide as met on the GPU; 0 when there is none, or when it cannot be told from here: a
+	// wait whose address is not read here, or a packet in between that may write the label.
+	auto waited_ahead = [&](uint32_t from, const LabelWrite& lw) -> uint32_t {
+		constexpr uint32_t kPackets = 16;
+		uint32_t           i        = from;
+		for (uint32_t p = 0; p < kPackets && i < dcb.size(); p++) {
+			const uint32_t h = dcb[i];
+			const uint32_t n = (h >> 30u) == 3u ? PacketSizeDw(h) : 0u;
+			if (n == 0 || i + n > dcb.size()) {
+				return 0;
+			}
+			const uint32_t  o = (h >> 8u) & 0xffu;
+			const uint32_t* b = dcb.data() + i + 1;
+			const uint32_t  c = n - 1u;
+			switch (o) {
+				case IT_WAIT_REG_MEM:
+				case IT_WAIT_REG_MEM_64: {
+					const bool wide = o == IT_WAIT_REG_MEM_64;
+					if (c < (wide ? 8u : 6u) || (b[0] & 0x10u) == 0 || (wide && WaitFlipPadFollows(dcb, static_cast<size_t>(i) + n))) {
+						return 0;
+					}
+					const uint64_t addr = (static_cast<uint64_t>(b[1]) & (wide ? ~0x7ull : ~0x3ull)) | (static_cast<uint64_t>(b[2] & 0x3ffffu) << 32u);
+					const uint64_t ref  = wide ? b[3] | (static_cast<uint64_t>(b[4]) << 32u) : b[3];
+					const uint64_t mask = wide ? b[5] | (static_cast<uint64_t>(b[6]) << 32u) : b[4];
+					if (addr == 0) {
+						return 0;
+					}
+					uint64_t  v       = 0;
+					const int covered = lw.Covers(addr, wide, &v, mask);
+					if (covered != 0) {
+						return covered == 1 && WaitCond {addr, ref, mask, b[0] & 0x7u, wide, false}.Met(v) ? i : 0u;
+					}
+					break;
+				}
+				case IT_RELEASE_MEM: {
+					const uint64_t dst = c >= 7 ? static_cast<uint64_t>(b[2]) | (static_cast<uint64_t>(b[3]) << 32u) : 0;
+					if (dst == 0 || (dst < lw.addr + 8u && lw.addr < dst + 8u)) {
+						return 0;
+					}
+					break;
+				}
+				case IT_NOP:
+					if (((h >> 2u) & 0x3fu) != R_ZERO || (c >= 1 && IsFlipMarker(b[0]))) {
+						return 0;
+					}
+					break;
+				case IT_ATOMIC_MEM:
+				case IT_WRITE_DATA:
+				case IT_MEM_SEMAPHORE:
+				case IT_COPY_DATA:
+				case IT_GET_LOD_STATS:
+				case IT_COND_EXEC: return 0;
+				default: break;
+			}
+			i += n;
+		}
+		return 0;
+	};
 	// The label's note_write follows, as local_writes' next entry.
 	auto emit_label = [&](uint64_t addr, uint32_t value, uint32_t guest_event) {
-		uint32_t event = LabelEventCntl(guest_event, wb_mode != 0);
-		uint32_t strip = StrippableWriteBack(guest_event, event, wb_mode);
-		if (strip != 0u && wb_mode == 3 && GpuWaitedLabels::Covers(addr, 4u)) {
-			event &= ~strip; // a GPU sync with another buffer or queue: no write-back from the start
-			strip = 0u;
-			stats.label_wb_learned++;
-		}
+		const uint32_t event = LabelEventCntl(guest_event);
 		EmitRelease32(body, addr, value, m_compute_ring, event);
-		if (strip != 0u) {
+		if (const uint32_t strip = StrippableWriteBack(guest_event, event); strip != 0u) {
 			label_releases.push_back({local_writes.size(), body.size() - 7u, strip});
 		}
 	};
@@ -4894,6 +4918,18 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 			segs.back().points.push_back(std::move(p));
 		}
 		queued_points.clear();
+	};
+	// The write-backs of the releases left as written whose wait, now behind, did not take them off.
+	auto late_write_backs = [&](uint32_t at) {
+		std::erase_if(labels_ahead, [&](const LabelAhead& a) {
+			if (a.wait_dw >= at) {
+				return false;
+			}
+			EmitRelease32(body, m_tracker_va + 8, 0u, m_compute_ring, LabelEventCntl(a.event));
+			seg_effects = true;
+			stats.label_wb_late++;
+			return true;
+		});
 	};
 	// Ends the current segment with its End point; a first segment that does nothing is dropped (the
 	// next segment's preamble holds its register writes).
@@ -5584,6 +5620,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 				}
 			}
 			const bool own_label = decided && plan == LabelOracle::Plan::Native;
+			w.seen  = value;
+			w.unmet = !met && addr != 0;
+			w.own   = own_label;
 			if (!decided) {
 				plan = m_labels->PlanWait(w);
 			}
@@ -5617,10 +5656,6 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 				r.sync.policy_lost[static_cast<size_t>(wide ? AuditSync::Wait64 : AuditSync::Wait)]++;
 			}
 			const bool emitted = plan == LabelOracle::Plan::Native && (as_written || EmitNativeWait(wait_pk, w, m_compute_ring));
-			// The GPU waits on a label no write of this buffer decides: a GPU-to-GPU sync with another buffer or queue.
-			if (emitted && !decided && !own) {
-				GpuWaitedLabels::Note(addr, wide);
-			}
 			// SetCpShadowWaitOff: the clock copies and the guard inside the wrap, nothing that SETs or LOADs.
 			const bool wrap = emitted && wait_wrap;
 			if (wrap) {
@@ -5642,7 +5677,30 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 			}
 			if (timed) {
 				EmitClockCopy(body, wait_pair + 8, m_compute_ring);
-				m_time_wait_info[m_time_waits % m_time_pairs] = {addr, ref, stats.draws, met};
+				GpuWaitInfo info {addr, ref, stats.draws, met};
+				info.draws_since      = stats.draws - wait_mark_draws;
+				info.dispatches_since = stats.dispatches - wait_mark_dispatches;
+				wait_mark_draws       = stats.draws;
+				wait_mark_dispatches  = stats.dispatches;
+				const uint32_t attrib2 = reg(cx, kCbColor0Attrib2);
+				const uint32_t size_xy = reg(cx, kDbDepthSizeXy);
+				info.cb_w      = ((attrib2 >> 14u) & 0x3fffu) + 1u;
+				info.cb_h      = (attrib2 & 0x3fffu) + 1u;
+				info.cb_format = (reg(cx, kCbColor0Info) >> 2u) & 0x1fu;
+				info.cb_mask   = reg(cx, kCbTargetMask);
+				info.db_w      = (size_xy & 0x3fffu) + 1u;
+				info.db_h      = ((size_xy >> 16u) & 0x3fffu) + 1u;
+				info.z_format  = reg(cx, kDbZInfo) & 3u;
+				info.cs        = wait_cs.cs;
+				std::memcpy(info.cs_threads, wait_cs.cs_threads, sizeof(info.cs_threads));
+				std::memcpy(info.cs_groups, wait_cs.cs_groups, sizeof(info.cs_groups));
+				std::memcpy(info.cs_se, wait_cs.cs_se, sizeof(info.cs_se));
+				info.cs_limits    = wait_cs.cs_limits;
+				info.cs_rsrc1     = wait_cs.cs_rsrc1;
+				info.cs_rsrc2     = wait_cs.cs_rsrc2;
+				info.cs_initiator = wait_cs.cs_initiator;
+				info.cs_indirect  = wait_cs.cs_indirect;
+				m_time_wait_info[m_time_waits % m_time_pairs] = info;
 			}
 			if (wrap) {
 				wait_on(!pfp && !gfx_guards); // an ME wait's guard has PFP_SYNC_ME before it
@@ -5666,6 +5724,8 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 						stats.label_wb_stripped++;
 					}
 				}
+				const size_t as_written = std::erase_if(labels_ahead, [&](const LabelAhead& a) { return a.write == decider; });
+				stats.label_wb_stripped += static_cast<uint32_t>(as_written);
 			}
 			// SetAudit: a wait the GPU runs, or a barrier, with the index of the first point after it (flush_points
 			// has run for a GPU wait). A held one is the next segment's `wait`.
@@ -5823,6 +5883,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 			if (m_draw_log) {
 				r.flip_marks.emplace_back(dcb[dw + 7u] & 0x0fffffffu, static_cast<uint32_t>(r.draw_log.size()));
 			}
+		}
+		if (!labels_ahead.empty()) {
+			late_write_backs(dw);
 		}
 		const size_t   body_before = body.size();
 		const size_t   segs_before = segs.size();
@@ -6134,17 +6197,20 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 						// write-backs LabelEventCntl adds, and they come off again where a wait of the same buffer
 						// shows it is a GPU sync (StrippableWriteBack): Gran Turismo 7 froze without them.
 						if (whole) {
-							const size_t ev    = body.size() - size + 1u;
-							uint32_t     event = body[ev] | (wb_mode != 0 ? kGcrGlmWb | kGcrGl2Wb : 0u);
-							uint32_t     strip = StrippableWriteBack(bptr[0], event, wb_mode);
-							if (strip != 0u && wb_mode == 3 && GpuWaitedLabels::Covers(dst, sel == 2 ? 8u : 4u)) {
-								event &= ~strip; // a GPU sync with another buffer or queue: no write-back from the start
-								strip = 0u;
-								stats.label_wb_learned++;
+							const size_t   ev    = body.size() - size + 1u;
+							const uint32_t event = body[ev] | (LabelWriteBack() ? kGcrGlmWb | kGcrGl2Wb : 0u);
+							const uint32_t strip = StrippableWriteBack(bptr[0], event);
+							uint32_t       ahead = 0;
+							if (strip != 0u && (event & ~strip) == body[ev] && !cond.active && m_native_waits) {
+								ahead = waited_ahead(dw + size, LabelWrite {dst, sel == 1 ? (value & 0xffffffffull) : value, true, true, sel == 2});
 							}
-							body[ev] = event;
-							if (strip != 0u) {
-								label_releases.push_back({local_writes.size(), ev, strip});
+							if (ahead != 0u) {
+								labels_ahead.push_back({local_writes.size(), ahead, bptr[0]});
+							} else {
+								body[ev] = event;
+								if (strip != 0u) {
+									label_releases.push_back({local_writes.size(), ev, strip});
+								}
 							}
 						}
 						mirror_store(dst, std::span<const uint32_t>(bptr + 4, sel), false);
@@ -6170,7 +6236,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					} else if (!cpu_point && (data_sel == 0 || !data_kept) && sel != 5 && as_written) {
 						write_as_written(); // cache actions and the event alone (an interrupt is the tracker's)
 					} else if (!interrupt && !cpu_point && ((bptr[0] >> 12u) & 0x1fffu) != 0) {
-						EmitRelease32(body, m_tracker_va + 8, 0u, m_compute_ring, LabelEventCntl(bptr[0], wb_mode != 0));
+						EmitRelease32(body, m_tracker_va + 8, 0u, m_compute_ring, LabelEventCntl(bptr[0]));
 					}
 					seg_effects = true;
 					if (sel != 0) {
@@ -6201,7 +6267,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 						if (!m_compute_queue && size == 8u && int_sel == 1 && data_sel == 0 && LabelEventOk(bptr[0])) {
 							write_as_written(true);
 						} else {
-							EmitRelease32(body, m_tracker_va + 8, 0u, m_compute_ring, LabelEventCntl(bptr[0], wb_mode != 0));
+							EmitRelease32(body, m_tracker_va + 8, 0u, m_compute_ring, LabelEventCntl(bptr[0]));
 							body[body.size() - 6] |= kIntSel2;
 							body.back() = guest_ctx;
 						}
@@ -6226,7 +6292,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					// LabelEventCntl's fallback to the barrier's event. GDS data keeps the guest's event dword.
 					if (m_audit && (bptr[0] & kReleasePolicy) != 0u && !as_written && sel != 5 &&
 					    (cpu_point || data_sel == 3 || (interrupt && !irq_on_gpu) ||
-					     (LabelEventCntl(bptr[0], wb_mode != 0) & kReleasePolicy) != (bptr[0] & kReleasePolicy))) {
+					     (LabelEventCntl(bptr[0]) & kReleasePolicy) != (bptr[0] & kReleasePolicy))) {
 						r.sync.policy_lost[static_cast<size_t>(op == IT_NOP ? AuditSync::ReleaseMarker : AuditSync::Release)]++;
 					}
 				} else if (marker == R_RELEASE_MEM) {
@@ -6969,12 +7035,16 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					static std::map<uint64_t, uint8_t>           waiters;
 					const uint8_t                                ring = m_compute_ring ? 2u : 1u;
 					std::lock_guard<std::mutex>                  lock(waiters_mutex);
-					uint8_t&                                     seen = waiters[addr];
-					if ((seen | ring) == 3u && seen != 3u) {
-						std::fprintf(stderr, "native shadow: both rings wait on the MEM_SEMAPHORE counter 0x%llx: one signal may pass both\n",
-						             static_cast<unsigned long long>(addr));
+					auto                                         it = waiters.find(addr);
+					if (it != waiters.end() || waiters.size() < 4096) {
+						uint8_t& seen = it != waiters.end() ? it->second : waiters[addr];
+						if ((seen | ring) == 3u && seen != 3u) {
+							std::fprintf(stderr,
+							             "native shadow: both rings wait on the MEM_SEMAPHORE counter 0x%llx: one signal may pass both\n",
+							             static_cast<unsigned long long>(addr));
+						}
+						seen |= ring;
 					}
-					seen |= ring;
 				}
 				// ENGINE_SEL the PFP on the gfx ring, so nothing behind the wait is fetched before the counter is seen; MEC
 				// has only the micro engine. The poll interval is the translator's own waits'.
@@ -7283,7 +7353,6 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					stats.draws_skipped++;
 				} else {
 					pfp_sync_me();
-					set_typed_base(false);
 					if (!cond.active && body_count >= 4) sdk11_capture_indirect(op, args_base(false)+bptr[0], 0, 1, IndirectWords(op)*4u);
 					pass_on(dw, size, body_before, segs_before, in_place);
 				}
@@ -7307,7 +7376,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					stats.draws_skipped++;
 				} else {
 					pfp_sync_me();
-					set_typed_base(false);
+					set_draw_base();
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 				}
 				stats.draws++;
@@ -7528,7 +7597,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 				log_set_base = static_cast<uint64_t>(bptr[1]) | (static_cast<uint64_t>(bptr[2] & 0xffffu) << 32u);
 				if (!m_compute_ring && (bptr[0] & 0xfu) == 1u) {
 					const uint64_t base = static_cast<uint64_t>(bptr[1]) | (static_cast<uint64_t>(bptr[2]) << 32u);
-					if (typed_bases && (dcb[dw] & 2u) != 0) {
+					if ((dcb[dw] & 2u) != 0) {
 						cp.dispatch_base = base;
 						cp.dispatch_set  = true;
 					} else {
@@ -7577,9 +7646,30 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 						body.push_back(bptr[2]);
 						add_ref(args, kMetadataSpan, false);
 					} else {
-						set_typed_base(true);
 						if (body_count >= 1) add_ref(args_base(true) + bptr[0], 12u, false);
 						body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
+					}
+				}
+				if (span_timed && !m_compute_ring) {
+					wait_cs.cs = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u);
+					for (uint32_t i = 0; i < 3; i++) {
+						wait_cs.cs_threads[i] = reg(sh, 0x207u + i);
+						wait_cs.cs_groups[i]  = 0;
+					}
+					wait_cs.cs_limits = reg(sh, 0x215u);
+					wait_cs.cs_se[0]  = reg(sh, 0x216u);
+					wait_cs.cs_se[1]  = reg(sh, 0x217u);
+					wait_cs.cs_se[2]  = reg(sh, 0x219u);
+					wait_cs.cs_se[3]  = reg(sh, 0x21au);
+					wait_cs.cs_rsrc1  = reg(sh, 0x212u);
+					wait_cs.cs_rsrc2  = reg(sh, 0x213u);
+					wait_cs.cs_indirect  = true;
+					wait_cs.cs_initiator = m_compute_queue && body_count >= 3 ? bptr[2] : body_count >= 2 ? bptr[1] : 0u;
+					const uint64_t args  = m_compute_queue && body_count >= 2
+					                           ? (static_cast<uint64_t>(bptr[0]) | (static_cast<uint64_t>(bptr[1] & 0xffffu) << 32u))
+					                           : args_base(true) + (body_count >= 1 ? bptr[0] : 0u);
+					if (read_safe(args, wait_cs.cs_groups, 3) != 3) {
+						wait_cs.cs_groups[0] = wait_cs.cs_groups[1] = wait_cs.cs_groups[2] = 0;
 					}
 				}
 				stats.dispatches++;
@@ -7671,6 +7761,25 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 					} else
 #endif
 					pass_on(dw, size, body_before, segs_before, in_place);
+				}
+				if (span_timed && !m_compute_ring) {
+					wait_cs.cs = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u);
+					for (uint32_t i = 0; i < 3; i++) {
+						wait_cs.cs_threads[i] = reg(sh, 0x207u + i);
+						wait_cs.cs_groups[i]  = 0;
+					}
+					wait_cs.cs_limits = reg(sh, 0x215u);
+					wait_cs.cs_se[0]  = reg(sh, 0x216u);
+					wait_cs.cs_se[1]  = reg(sh, 0x217u);
+					wait_cs.cs_se[2]  = reg(sh, 0x219u);
+					wait_cs.cs_se[3]  = reg(sh, 0x21au);
+					wait_cs.cs_rsrc1  = reg(sh, 0x212u);
+					wait_cs.cs_rsrc2  = reg(sh, 0x213u);
+					wait_cs.cs_indirect  = false;
+					wait_cs.cs_initiator = body_count >= 4 ? bptr[3] : 0u;
+					for (uint32_t i = 0; i < 3 && i < body_count; i++) {
+						wait_cs.cs_groups[i] = bptr[i];
+					}
 				}
 				stats.dispatches++;
 				collect_refs();
@@ -7976,6 +8085,7 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 
 		dw += size;
 	}
+	late_write_backs(static_cast<uint32_t>(dcb.size()));
 	if (cond.active && (!cond_clean() || dw != cond.end || !cond_close())) {
 		cond_detail(!cond_clean() ? kCondLeftStream : dw != cond.end ? kCondPastBuffer : cond.why, dw);
 		return fail(IT_COND_EXEC, cond.dw, RefuseWhy::CondExecForm); // the range runs past the buffer

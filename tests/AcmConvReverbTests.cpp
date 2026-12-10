@@ -113,6 +113,7 @@ void Convolves(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uin
 		// Nothing is computed before the batch starts: a title may still prepare its buffers.
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait"); // (KYTY_ACM_ASYNC=1: the job runs on the ACM thread)
 		if (reuse) {
 			history.samples    = ring;
 			tap_buffer.samples = taps;
@@ -168,7 +169,7 @@ double FromHalf(uint16_t h) {
 
 // A filter the title made itself: packed blocks of half-float spectra, the last ones short (their length in the
 // buffer's metadata), never through sceAcm_FFT. The output must be the convolution with the samples those spectra hold.
-void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uint32_t steps, float gain) {
+void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter_blocks, uint32_t steps, float gain, bool fft_first = false) {
 	std::mt19937                          rng(block * 17u + filter_blocks);
 	std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
 	std::vector<double>                   h(static_cast<size_t>(filter_blocks) * block);
@@ -211,6 +212,21 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 	const size_t used = packed.size();
 	packed.resize(static_cast<size_t>(filter_blocks) * block * 2 + 64, 0x7c00);
 	for (size_t i = used; i < packed.size(); i++) packed[i] = static_cast<uint16_t>(0x5000u + (i * 7919u) % 0x2000u);
+	if (fft_first) {
+		// The memory held sceAcm_FFT output before (a buffer the title used for another filter, freed and given out again):
+		// the title's own spectra written over it later are still the title's spectra, not samples.
+		const std::vector<uint16_t> spectra = packed;
+		std::vector<float>          earlier(static_cast<size_t>(filter_blocks) * block, 0.25f);
+		std::vector<const void*>    fft_in(filter_blocks);
+		std::vector<void*>          fft_out(filter_blocks);
+		for (uint32_t k = 0; k < filter_blocks; k++) {
+			fft_in[k]  = earlier.data() + static_cast<size_t>(k) * block;
+			fft_out[k] = packed.data() + static_cast<size_t>(k) * block * 2;
+		}
+		Check(Acm::AcmFft(nullptr, static_cast<int>(2 * block), static_cast<int>(filter_blocks), 0, fft_in.data(), 1, fft_out.data(), 1) == 0,
+		      "AcmFft before the title's spectra");
+		packed = spectra; // (same storage: the vector keeps its buffer)
+	}
 
 	float* ring      = Blocks(static_cast<size_t>(ring_blocks) * block);
 	float* fresh     = Blocks(block);
@@ -236,6 +252,7 @@ void ConvolvesTitleSpectra(uint32_t block, uint32_t ring_blocks, uint32_t filter
 		Check(Acm::AcmConvReverbSharedInput(nullptr, 1, &input, 1, filters, &gain, outputs) == 0, "AcmConvReverbSharedInput");
 		Acm::AcmBatchId batch = 0;
 		Check(Acm::AcmBatchStartBuffers(1, 0, nullptr, nullptr, &batch) == 0, "AcmBatchStartBuffers");
+		Check(Acm::AcmBatchWait(1, batch, 0) == 0, "AcmBatchWait"); // (KYTY_ACM_ASYNC=1: the job runs on the ACM thread)
 		for (uint32_t i = 0; i < block; i++) {
 			const size_t t      = static_cast<size_t>(s) * block + i;
 			double       expect = 0.0;
@@ -264,6 +281,7 @@ int main() {
 	Convolves(256, 8, 5, 40, 0.5f, true); // (the descriptors cleared between the job and its batch)
 	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f);
 	ConvolvesTitleSpectra(256, 80, 70, 90, 1.0f); // (long enough for the two-level path)
+	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f, true); // (its memory held sceAcm_FFT output before)
 	std::printf("AcmConvReverbTests: ok\n");
 	return 0;
 }

@@ -24,7 +24,6 @@ using Libs::Graphics::NativeGpu::LodStatsHandoff;
 using Libs::Graphics::NativeGpu::LodStatsMode;
 using Libs::Graphics::NativeGpu::ParseLodStatsMode;
 using Libs::Graphics::NativeGpu::Pm4TranslateResult;
-using Libs::Graphics::NativeGpu::GpuWaitedLabelCount;
 using Libs::Graphics::NativeGpu::ComputeRingForQueue;
 using Libs::Graphics::NativeGpu::FlattenIndirectBuffers;
 using Libs::Graphics::NativeGpu::NativeIbKind;
@@ -762,8 +761,8 @@ void TestIndirectDraws() {
 	Check(Count(pkts, 0x25u) == 1 && Count(pkts, 0x8Eu) == 0, "indirect draw kept, LOD statistics dropped");
 }
 
-// The PS5's CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type); the
-// BC-250's keeps one. Each indirect consumer gets its own base back right before it.
+// The CP keeps the indirect draw base and the gfx ring's dispatch base apart (SET_BASE's shader type): the title's
+// SET_BASEs, indirect draws and dispatches run as written, nothing is added between them.
 void TestTypedIndirectBases() {
 	Pm4Translator         t;
 	std::vector<uint32_t> dcb;
@@ -771,27 +770,41 @@ void TestTypedIndirectBases() {
 	Append(dcb, 0x11u /* IT_SET_BASE */, {1u, 0x30000000u, 0x2u}, true);  // dispatch arguments at 0x2_3000_0000
 	Append(dcb, 0x16u /* IT_DISPATCH_INDIRECT */, {0x40u, 0x41u}, false);
 	Append(dcb, 0x25u /* IT_DRAW_INDEX_INDIRECT */, {0x80u, 0u, 0u, 0u}, false);
+	Append(dcb, 0x24u /* IT_DRAW_INDIRECT */, {0xc0u, 0u, 0u, 2u}, false);
 	auto r = t.Translate(dcb);
-	Check(r.ok && r.stats.set_base == 2 && r.stats.set_base_typed == 2, "typed bases: both consumers get their base");
+	Check(r.ok && r.stats.set_base == 2 && r.stats.set_base_typed == 0 && r.stats.draws == 2, "typed bases: no SET_BASE added");
 	const auto pkts = Decode(r.ib);
 	std::vector<const Packet*> seq;
 	for (const auto& p: pkts) {
-		if (p.op == 0x11u || p.op == 0x16u || p.op == 0x25u) {
+		if (p.op == 0x11u || p.op == 0x16u || p.op == 0x25u || p.op == 0x24u) {
 			seq.push_back(&p);
 		}
 	}
 	const auto base_of = [](const Packet* p) { return static_cast<uint64_t>(p->body[1]) | (static_cast<uint64_t>(p->body[2]) << 32u); };
-	Check(seq.size() == 6 && seq[2]->op == 0x11u && seq[2]->compute && base_of(seq[2]) == 0x230000000ull && seq[3]->op == 0x16u,
-	      "the dispatch reads the compute base");
-	Check(seq.size() == 6 && seq[4]->op == 0x11u && !seq[4]->compute && base_of(seq[4]) == 0x210000000ull && seq[5]->op == 0x25u,
-	      "the draw after a compute SET_BASE reads the graphics base again");
-	// A draw with only a graphics base, and a dispatch before any compute base: as written.
+	Check(seq.size() == 5 && seq[0]->op == 0x11u && !seq[0]->compute && base_of(seq[0]) == 0x210000000ull && seq[1]->op == 0x11u &&
+	          seq[1]->compute && base_of(seq[1]) == 0x230000000ull,
+	      "the title's two bases as written, each with its shader type");
+	Check(seq.size() == 5 && seq[2]->op == 0x16u && seq[3]->op == 0x25u && seq[4]->op == 0x24u,
+	      "the dispatch and the draws follow with nothing between them");
+	// A multi draw still gets the draw base right before it.
 	Pm4Translator         u;
-	std::vector<uint32_t> plain;
-	Append(plain, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false);
-	Append(plain, 0x16u /* IT_DISPATCH_INDIRECT */, {0x40u, 0x41u}, false);
-	auto ru = u.Translate(plain);
-	Check(ru.ok && ru.stats.set_base_typed == 0 && Count(Decode(ru.ib), 0x11u) == 1, "no compute base yet: the dispatch keeps the title's");
+	std::vector<uint32_t> multi;
+	Append(multi, 0x11u /* IT_SET_BASE */, {1u, 0x10000000u, 0x2u}, false);
+	Append(multi, 0x11u /* IT_SET_BASE */, {1u, 0x30000000u, 0x2u}, true);
+	Append(multi, 0x2cu /* IT_DRAW_INDIRECT_MULTI */, {0x40u, 0u, 0u, 0u, 1u, 0u, 0u, 16u, 2u}, false);
+	auto ru = u.Translate(multi);
+	const auto mp = Decode(ru.ib);
+	const Packet* last_base = nullptr;
+	for (const auto& p: mp) {
+		if (p.op == 0x11u) {
+			last_base = &p;
+		} else if (p.op == 0x2cu) {
+			break;
+		}
+	}
+	Check(ru.ok && ru.stats.set_base_typed == 1 && Count(mp, 0x11u) == 3 && last_base != nullptr && !last_base->compute &&
+	          base_of(last_base) == 0x210000000ull,
+	      "a multi indirect draw gets the draw base before it");
 }
 
 void TestIndirectArgumentResidency() {
@@ -2955,55 +2968,70 @@ void TestLabelWriteBackOnlyForCpu() {
 	Check(rb < pkts.size() && (pkts[rb].body[0] & wb) == wb, "the label nobody here waits on keeps the write-backs");
 }
 
-void TestLabelWriteBackLearned() {
-	// KYTY_NATIVE_GPU_LABEL_WB=3: a label a GPU wait of another buffer was seen on is a GPU-to-GPU sync, so its later
-	// releases go without the added write-backs from the start. Mode 2 keeps them there (only a wait of the same buffer
-	// takes them off), and a label nobody waited on keeps them in both modes. The learned labels are process-wide, so
-	// mode 3 runs first, before the wait has been seen.
-	static uint32_t       sync  = 0;
-	static uint32_t       other = 0;
-	const uint64_t        a     = reinterpret_cast<uint64_t>(&sync);
-	const uint64_t        b     = reinterpret_cast<uint64_t>(&other);
-	constexpr uint32_t    wb    = (1u << 12u) | (1u << 21u);
-	std::vector<uint32_t> releases; // both labels; nobody in this buffer waits on them
-	Append(releases, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
-	AppendReleaseMarker(releases, 1, 0, a, 1, 0);
-	AppendReleaseMarker(releases, 1, 0, b, 1, 0);
-	std::vector<uint32_t> waiter; // the GPU waits on `a`, which an earlier buffer writes
-	AppendWait(waiter, a, 1);
-	Append(waiter, IT_DISPATCH_DIRECT, {2u, 1u, 1u, 1u}, false);
-	const auto event_of = [](const Pm4TranslateResult& r, uint64_t addr) -> uint32_t {
-		const auto pkts = Decode(r.ib);
-		const auto at   = IndexOf(pkts, [&](const Packet& p) {
-			return p.op == 0x49u && p.body[1] == (1u << 29u) && p.body[2] == static_cast<uint32_t>(addr) && p.body[4] == 1u;
-		});
-		return at < pkts.size() ? pkts[at].body[0] : 0u;
-	};
-	for (const int mode: {3, 2}) {
-		Pm4Translator t;
-		TestOracle    o;
-		o.plan = LabelOracle::Plan::Native;
-		t.SetNativeLabels(&o, kTrackerVa);
-		t.SetFenceAddress(kFenceVa);
-		t.SetLabelWriteBackMode(mode);
-		const uint32_t known = GpuWaitedLabelCount();
-		if (mode == 3) {
-			auto first = t.Translate(releases);
-			Check(first.ok && first.stats.label_wb_learned == 0 && (event_of(first, a) & wb) == wb && (event_of(first, b) & wb) == wb,
-			      "before any wait both labels keep the write-backs");
-		}
-		auto w = t.Translate(waiter);
-		Check(w.ok && w.stats.waits_native == 1, "the wait on another buffer's label runs on the GPU");
-		Check(mode != 3 || GpuWaitedLabelCount() == known + 1u, "the waited label is learned");
-		auto later = t.Translate(releases);
-		Check(later.ok && (event_of(later, b) & wb) == wb, "the label nobody waited on keeps the write-backs");
-		if (mode == 3) {
-			Check(later.stats.label_wb_learned == 1 && (event_of(later, a) & wb) == 0u && (event_of(later, a) & 0x3fu) == 0x28u,
-			      "mode 3: the learned label's release keeps the guest's event without write-backs");
-		} else {
-			Check(later.stats.label_wb_learned == 0 && (event_of(later, a) & wb) == wb, "mode 2: the learned label keeps them");
-		}
+// The title's own release whose label the same buffer waits on stays as the title wrote it from the start: the wait
+// that takes the added write-backs off again is found ahead, so the packet is never a copy that differs.
+void TestWaitedLabelAsWritten() {
+	if (const char* v = std::getenv("KYTY_NATIVE_GPU_LABEL_WB"); v != nullptr && v[0] != '\0') {
+		return;
 	}
+	static uint32_t sync  = 0;
+	static uint32_t done  = 0;
+	static uint32_t unmet = 0;
+	const uint64_t  a     = reinterpret_cast<uint64_t>(&sync);
+	const uint64_t  b     = reinterpret_cast<uint64_t>(&done);
+	const uint64_t  c     = reinterpret_cast<uint64_t>(&unmet);
+	constexpr uint32_t wb = (1u << 12u) | (1u << 21u);
+	const auto event_of   = [&](const std::vector<Packet>& pkts, uint64_t addr, uint32_t nth = 0) {
+		for (const auto& p: pkts) {
+			if (p.op == 0x49u && p.body[2] == static_cast<uint32_t>(addr) && p.body[3] == static_cast<uint32_t>(addr >> 32u) && nth-- == 0) {
+				return p.body[0];
+			}
+		}
+		return 0xffffffffu;
+	};
+
+	std::vector<uint32_t> dcb;
+	AppendGuestRelease(dcb, 1, 0, a, 1);
+	Append(dcb, IT_DISPATCH_DIRECT, {1u, 1u, 1u, 1u}, false);
+	AppendWait(dcb, a, 1);
+	AppendGuestRelease(dcb, 1, 0, b, 1);
+	Pm4Translator t;
+	TestOracle    o;
+	t.SetNativeLabels(&o, kTrackerVa);
+	t.SetFenceAddress(kFenceVa);
+	auto r = t.Translate(dcb);
+	Check(r.ok && r.stats.waits_native == 1 && r.stats.label_wb_stripped == 1 && r.stats.label_wb_late == 0 && r.stats.changed_ops[0x49] == 1,
+	      "the waited label's release is not a changed packet");
+	const auto pkts = Decode(r.ib);
+	Check(event_of(pkts, a) == 0x06000514u, "the waited label keeps the title's event");
+	Check(event_of(pkts, b) == (0x06000514u | wb), "the label nobody here waits on gets the write-backs");
+
+	// A wait the label's value does not meet is not the GPU's to run: the release keeps the write-backs.
+	std::vector<uint32_t> other;
+	AppendGuestRelease(other, 1, 0, c, 2);
+	AppendWait(other, c, 1);
+	Pm4Translator t2;
+	TestOracle    o2;
+	t2.SetNativeLabels(&o2, kTrackerVa);
+	t2.SetFenceAddress(kFenceVa);
+	auto r2 = t2.Translate(other);
+	Check(r2.ok && r2.stats.label_wb_stripped == 0 && r2.stats.label_wb_late == 0 && event_of(Decode(r2.ib), c) == (0x06000514u | wb),
+	      "a label whose wait its value does not meet keeps the write-backs");
+
+	// Written twice before the wait: the second write decides the wait, the first keeps the write-backs.
+	std::vector<uint32_t> twice;
+	AppendGuestRelease(twice, 1, 0, a, 1);
+	AppendGuestRelease(twice, 1, 0, a, 1);
+	AppendWait(twice, a, 1);
+	Pm4Translator t3;
+	TestOracle    o3;
+	t3.SetNativeLabels(&o3, kTrackerVa);
+	t3.SetFenceAddress(kFenceVa);
+	auto       r3 = t3.Translate(twice);
+	const auto p3 = Decode(r3.ib);
+	Check(r3.ok && r3.stats.label_wb_stripped == 1 && r3.stats.label_wb_late == 0 && event_of(p3, a, 0) == (0x06000514u | wb) &&
+	          event_of(p3, a, 1) == 0x06000514u,
+	      "of two writes of a label the one the wait reads goes as written");
 }
 
 void TestLabelsGpuOnly() {
@@ -7424,7 +7452,7 @@ int main() {
 	TestGpuTimestamp();
 	TestLabelsGpuOnly();
 	TestLabelWriteBackOnlyForCpu();
-	TestLabelWriteBackLearned();
+	TestWaitedLabelAsWritten();
 	TestPlanRingWait();
 	TestComputeRingForQueue();
 	TestSplitIbAtPackets();

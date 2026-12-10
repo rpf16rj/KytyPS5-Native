@@ -208,7 +208,8 @@ if [[ "$up_build" == "1" && "$mode" == upstream && -f "$astro_root/astro-manual.
         fi
         up_state=available up_fg_state=available up_adapter=taa_paths_v1
         # The user's Astro choice is fixed 2x. Its elapsed-time fix keeps simulation independent of real FPS.
-        if [[ "$up_fg" != off && "$fg_mode" == off ]]; then up_fg=fsr3; fi
+        # (bc250) Only when frame generation was asked for: no title starts with it on by default.
+        if [[ "$fg_mode" == off && ( "$up_fg" == auto || "$up_fg" == fsr3 || "$up_fg" == fsr3_dynamic ) ]]; then up_fg=fsr3; fi
         export KYTY_ASTRO_DECOUPLE=1 KYTY_FRAMEGEN_WORKING_HEIGHT=720 KYTY_FRAMEGEN_OPTICAL_FLOW_DIVISOR=2
         export KYTY_FRAMEGEN_MV_CHECK=0 KYTY_LOD_STATS_MODE=banks
     fi
@@ -274,7 +275,6 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$ppsa38500_bin
         export KYTY_AMM_SKIP_RESERVED_UNMAP=1 KYTY_AMM_RENDERER_BATCH=1 KYTY_AMM_SKIP_PRESENT_DRAIN=1
         export KYTY_NATIVE_GPU_STREAM_VM_RENEW=1 KYTY_NATIVE_GPU_VM_COMPLETION=0 KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT=0
         export KYTY_NATIVE_GPU_SHADER_SCAN=0
-        export KYTY_SAVEDATA_TRANSACTIONS=1
         if [[ "$up_kind" != game && "$fg_mode" == off && ( "$up_fg" == auto || "$up_fg" == fsr3 || "$up_fg" == fsr3_dynamic ) ]]; then
             up_fg=fsr3
             export KYTY_FRAMEGEN_WORKING_HEIGHT=1440

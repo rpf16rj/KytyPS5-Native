@@ -186,7 +186,7 @@ struct Pm4TranslateStats {
 	uint32_t gds_releases      = 0; // RELEASE_MEM markers that send GDS data, run natively
 	uint32_t packets_skipped   = 0; // packets left out (SetSkippedOpcodes)
 	uint32_t set_base          = 0; // IT_SET_BASE passed through (indirect argument base)
-	uint32_t set_base_typed    = 0; // SET_BASE put before an indirect draw or dispatch (Pm4CpDrawState::dispatch_base)
+	uint32_t set_base_typed    = 0; // SET_BASE put before a multi indirect draw (Pm4CpDrawState::dispatch_base)
 	uint32_t pfp_sync_me       = 0; // IT_PFP_SYNC_ME passed through
 	uint32_t acquire_mem       = 0; // IT_ACQUIRE_MEM
 	uint32_t event_write       = 0; // IT_EVENT_WRITE
@@ -207,8 +207,7 @@ struct Pm4TranslateStats {
 	uint32_t interrupts_gpu    = 0; // and those the GPU raises where they run (SetGuestInterruptsOnGpu)
 	uint32_t waits_native      = 0; // native labels: guest waits passed through (an earlier GPU write satisfies them)
 	uint32_t label_wb_stripped = 0; // label releases whose added write-backs a wait of the same buffer took off
-	uint32_t label_wb_learned  = 0; // label releases sent without them because a GPU wait of another buffer or queue
-	                                // was seen on the label before (KYTY_NATIVE_GPU_LABEL_WB=3)
+	uint32_t label_wb_late     = 0; // releases left as written whose wait did not take the write-backs off: sent behind it
 	uint32_t waits_split       = 0; // native labels: guest waits the IB is cut at (no known writer yet)
 	uint32_t dma_data          = 0; // IT_DMA_DATA memory/immediate -> memory passed through
 	uint32_t cp_dma_idle       = 0; // zero-byte DMA_DATA with CP_SYNC before a job end after a DMA without one
@@ -437,9 +436,6 @@ void SetCpShadowValidation(uint64_t va);
 // Whether the packet check lets MEM_SEMAPHORE (0x39) through: only for KYTY_NATIVE_GPU_MEM_SEMAPHORE=asis, the research
 // pass-through. The stock CP turns it into a hardware semaphore request that took the whole board down (2.11).
 void SetMemSemaphoreValidation(bool asis);
-// How many labels the translators have seen a GPU wait of another buffer or queue on (KYTY_NATIVE_GPU_LABEL_WB=3 sends
-// their releases without the added write-backs).
-uint32_t GpuWaitedLabelCount();
 
 // A piece of a gfx ring's batch as CP shadowing sees it (Shadow::AppendBatch).
 struct CpShadowPiece {
@@ -569,6 +565,11 @@ struct WaitCond {
 	uint32_t function = 3;
 	bool     wide     = false; // WAIT_REG_MEM_64
 	bool     pfp      = false; // ENGINE_SEL = PFP
+	// What the label held when the wait was translated: `seen` (unmasked), `unmet` when that did not meet the wait, and
+	// `own` when a GPU write earlier in the same buffer meets it. A frame replay puts `seen` back before each pass.
+	uint64_t seen     = 0;
+	bool     unmet    = false;
+	bool     own      = false;
 
 	[[nodiscard]] bool Met(uint64_t value) const;
 };
@@ -966,8 +967,8 @@ struct Pm4CpDrawState {
 	uint32_t index_size    = 0xffffffffu; // INDEX_BUFFER_SIZE
 	bool     index_set     = false;       // the title has sent INDEX_BASE or INDEX_BUFFER_SIZE
 	uint64_t draw_base     = 0;           // SET_BASE, BASE_INDEX 1, graphics shader type (indirect draw arguments)
-	// The PS5's CP keeps a second base for DISPATCH_INDIRECT on the gfx ring: a SET_BASE with the compute
-	// shader type sets it and leaves the draw base alone. The BC-250's has one base for both.
+	// The CP keeps a second base for DISPATCH_INDIRECT on the gfx ring: a SET_BASE with the compute
+	// shader type sets it and leaves the draw base alone.
 	uint64_t dispatch_base = 0;     // SET_BASE, BASE_INDEX 1, compute shader type
 	bool     dispatch_set  = false; // the title has sent one
 };
@@ -1191,6 +1192,15 @@ public:
 		uint64_t ref   = 0;
 		uint32_t draws = 0;
 		bool     met   = false;
+		// The pass the wait closes: draws and dispatches since the DCB's previous timed wait, and the targets bound.
+		uint32_t draws_since = 0, dispatches_since = 0;
+		uint32_t cb_w = 0, cb_h = 0, cb_format = 0, cb_mask = 0;
+		uint32_t db_w = 0, db_h = 0, z_format = 0;
+		// The last dispatch before the wait: its shader, threads a group, groups (0: not read), and the compute state.
+		uint64_t cs = 0;
+		uint32_t cs_threads[3] = {}, cs_groups[3] = {};
+		uint32_t cs_limits = 0, cs_se[4] = {}, cs_rsrc1 = 0, cs_rsrc2 = 0, cs_initiator = 0;
+		bool     cs_indirect = false;
 	};
 	[[nodiscard]] const GpuWaitInfo& GpuWait(uint64_t i) const { return m_time_wait_info[i % m_time_pairs]; }
 	// The timed GPU waits inside the `i`th timed buffer: wait pairs [waits_from, waits_to).
@@ -1263,8 +1273,6 @@ public:
 	void SetPreambleFromStart(bool on) { m_preamble_from_start = on; }
 	// No preamble at all: the buffer continues the previous one within the same IB (a streamed chunk).
 	void SetNoPreamble(bool on) { m_no_preamble = on; }
-	// KYTY_NATIVE_GPU_LABEL_WB for this translator's buffers (tests); -1, the default, reads the live switch.
-	void SetLabelWriteBackMode(int mode) { m_label_wb_mode = mode; }
 	// Run GET_LOD_STATS on the GPU instead of leaving it out (the hardware texture LOD statistics).
 	void SetLodStats(bool on) { m_lod_stats = on; }
 	// Load mode: the shadow preamble's LOADs load only when amdgpu turns the loads on, after another context's job on the
@@ -1475,7 +1483,6 @@ private:
 	bool                         m_compute_ring   = false;
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
-	int                          m_label_wb_mode       = -1;    // SetLabelWriteBackMode
 	Pm4Translator(const Pm4Translator&) = default; // Clone
 	uint32_t                     m_direct_min_dw  = 0;
 	uint64_t                     m_time_span_va   = 0;

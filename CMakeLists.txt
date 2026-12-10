@@ -415,6 +415,11 @@ add_executable(memory_budget_tests EXCLUDE_FROM_ALL
 target_link_libraries(memory_budget_tests kyty_test_gtest)
 target_include_directories(memory_budget_tests PRIVATE ${inc_headers})
 
+# KYTY_MALLOC_MMAP_THRESHOLD parsing.
+add_executable(malloc_tuning_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MallocTuningTests.cpp")
+target_link_libraries(malloc_tuning_tests kyty_test_gtest)
+target_include_directories(malloc_tuning_tests PRIVATE ${inc_headers})
+
 add_executable(page_manager_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PageManagerTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/pageManager.cpp"
@@ -440,6 +445,12 @@ add_executable(avplayer_file_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(avplayer_file_tests common FFmpeg::ffmpeg ZArchive::zarchive)
 target_include_directories(avplayer_file_tests PRIVATE ${inc_headers})
+
+# AvPlayer's video helpers (libs/avPlayerVideo.h): the direct NV12 conversion against the sws_scale path it
+# replaces, and the parts that need no player.
+add_executable(avplayer_nv12_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/AvPlayerNv12Tests.cpp")
+target_link_libraries(avplayer_nv12_tests FFmpeg::ffmpeg kyty_test_gtest)
+target_include_directories(avplayer_nv12_tests PRIVATE ${inc_headers})
 
 add_executable(vdecsw_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VdecswTests.cpp"
@@ -574,6 +585,14 @@ add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static)
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
+
+# The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
+add_executable(pad_follow_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
+)
+target_compile_definitions(pad_follow_tests PRIVATE KYTY_PAD_FOLLOW_TESTS)
+target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(pad_follow_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
 target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
@@ -760,6 +779,8 @@ if(BUILD_TESTING)
 	add_test(NAME image_page_table COMMAND $<TARGET_FILE:image_page_table_tests>)
 	add_test(NAME memory_tracker COMMAND $<TARGET_FILE:memory_tracker_tests>)
 	add_test(NAME memory_budget COMMAND $<TARGET_FILE:memory_budget_tests>)
+	add_test(NAME malloc_tuning COMMAND $<TARGET_FILE:malloc_tuning_tests>)
+	add_test(NAME avplayer_nv12 COMMAND $<TARGET_FILE:avplayer_nv12_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME build_flags COMMAND $<TARGET_FILE:build_flags_tests>)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
@@ -784,6 +805,7 @@ if(BUILD_TESTING)
 	add_test(NAME ajm_decode COMMAND $<TARGET_FILE:ajm_decode_tests>)
 	add_test(NAME pad_haptics COMMAND $<TARGET_FILE:pad_haptics_tests>)
 	add_test(NAME controller_settings COMMAND $<TARGET_FILE:controller_settings_tests>)
+	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
 	if(TARGET save_data_transaction_tests)
@@ -889,6 +911,8 @@ if(BUILD_TESTING)
 		image_page_table_tests
 		memory_tracker_tests
 		memory_budget_tests
+		malloc_tuning_tests
+		avplayer_nv12_tests
 		page_manager_tests
 		build_flags_tests
 		archive_file_tests
@@ -915,6 +939,7 @@ if(BUILD_TESTING)
 		ajm_decode_tests
 		pad_haptics_tests
 		controller_settings_tests
+		pad_follow_tests
 		host_input_tests
 		save_data_memory_tests
 		png_enc_tests
