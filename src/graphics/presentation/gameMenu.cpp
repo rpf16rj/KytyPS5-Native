@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <unistd.h>
 #include <string>
 
 namespace Libs::Graphics {
@@ -26,7 +27,7 @@ namespace {
 
 enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Controllers, ConfirmExit };
 
-enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemControllers, ItemExit, MainItemCount };
+enum MainItem : int { ItemResume, ItemMonitoring, ItemUpscaling, ItemCheats, ItemControllers, ItemSleep, ItemExit, MainItemCount };
 // Controllers page: one row per pad, the keyboard, Back.
 constexpr int kPadRowsMax = 8;
 struct PadRows {
@@ -221,6 +222,17 @@ void LeaveGame() {
 	SDL_PushEvent(&quit);
 }
 
+// Rest mode: suspend the host (bc250-sleep is wired to systemd-suspend on the BC-250, which keeps the
+// GPU driver on the card, so the emulator resumes where it left off). Detached so the menu thread never
+// blocks on the suspend job; no shell, no root (logind lets the session user suspend).
+void EnterRestMode() {
+	pid_t pid = fork();
+	if (pid == 0) {
+		execlp("systemctl", "systemctl", "suspend", static_cast<char*>(nullptr));
+		_exit(127);
+	}
+}
+
 void Activate(const MenuState& state) {
 	if (state.page == Page::Main) {
 		switch (state.selected) {
@@ -232,6 +244,7 @@ void Activate(const MenuState& state) {
                 SetState({Page::Cheats, 0});
                 break;
 			case ItemControllers: SetState({Page::Controllers, 0}); break;
+			case ItemSleep: SetState({}); EnterRestMode(); break;
 			case ItemExit: SetState({Page::ConfirmExit, ConfirmExitGame}); break;
 			default: break;
 		}
@@ -468,6 +481,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 			std::snprintf(pads, sizeof(pads), "%d connected", Libs::Controller::PadList(nullptr, 0));
 			row(ItemControllers, "Controllers", pads);
 		}
+		row(ItemSleep, "Rest mode (sleep)", nullptr);
 		row(ItemExit, "Exit game", nullptr);
     } else if (state.page == Page::Upscaling) {
         using namespace NativeUpscaler;

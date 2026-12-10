@@ -19,7 +19,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # The BC-250 fork builds what its AppImage and the kytyps5-native-git package ship: the native upscaler and
   # frame generation, for the BC-250's Zen 2 CPU.
-  KYTY_FORK_BC250: ${{ github.repository == 'MastaG/KytyPS5-Native' && '1' || '' }}
+  KYTY_FORK_BC250: ${{ endsWith(github.repository, '/KytyPS5-Native') && '1' || '' }}
 
 jobs:
   metadata:
@@ -214,7 +214,7 @@ jobs:
 
   appimage:
     name: Build the BC-250 AppImage
-    if: github.repository == 'MastaG/KytyPS5-Native'
+    if: endsWith(github.repository, '/KytyPS5-Native')
     needs: [metadata, linux]
     runs-on: ubuntu-24.04
 
@@ -283,7 +283,7 @@ jobs:
   release-bc250:
     name: Release the BC-250 AppImage
     if: >-
-      github.repository == 'MastaG/KytyPS5-Native' &&
+      endsWith(github.repository, '/KytyPS5-Native') &&
       github.ref == 'refs/heads/bc250' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       needs.appimage.result == 'success'
