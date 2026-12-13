@@ -51,9 +51,11 @@ fetch $ngx/nvsdk_ngx_helpers.h 5bcbadfe7478b802cf6d3aca4dc5ddd7d0889b99726e69c63
 (unset CFLAGS CXXFLAGS LDFLAGS; bash "$hlx/build.sh")
 install -m755 "$hlx/hlx_server.exe.so" "$out/hlx/hlx_server.exe.so"
 mkdir -p "$out/hlx/spirv"
+# The libraries only where the tools link them (Arch); Ubuntu's spirv-opt and spirv-val are static (BC-250 toolkit).
 for f in /usr/bin/spirv-opt /usr/bin/spirv-val /usr/lib/libSPIRV-Tools.so /usr/lib/libSPIRV-Tools-opt.so; do
+	case $f in *.so) [ -e "$f" ] || continue ;; esac
 	install -m755 "$(readlink -f "$f")" "$out/hlx/spirv/$(basename "$f")"
 done
 # Arch ships no copy of SPIRV-Tools' licence (Apache-2.0, from the licenses package of the base image)
-{ echo "SPIRV-Tools ($(spirv-opt --version 2>&1 | head -1)), https://github.com/KhronosGroup/SPIRV-Tools: Apache License 2.0"; echo; cat /usr/share/licenses/spdx/Apache-2.0.txt; } > "$out/licenses/SPIRV-Tools-LICENSE"
+{ echo "SPIRV-Tools ($(spirv-opt --version 2>&1 | head -1)), https://github.com/KhronosGroup/SPIRV-Tools: Apache License 2.0"; echo; cat /usr/share/licenses/spdx/Apache-2.0.txt 2>/dev/null || cat /usr/share/common-licenses/Apache-2.0; } > "$out/licenses/SPIRV-Tools-LICENSE"
 ls -l "$out"/*/
