@@ -228,6 +228,32 @@ if [ -n "${KYTYPS5_DETACHED:-}" ]; then
 	timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 fi
 
+# BC-250 toolkit: KDE Plasma (Wayland) with a fractional scale gives the game a window in logical pixels (150% on a
+# 2560x1440 screen: 1707x960) that KWin then stretches: the picture is rendered for 960p and blurred. While the game
+# runs, every output with a scale other than 1 is put at 100%, and its scale comes back when the game exits (also on a
+# stop). KYTYPS5_NATIVE_SCALE=0 (the env file) leaves the desktop's scale alone.
+SCALE_RESTORE=()
+restore_scale() {
+	local o
+	for o in "${SCALE_RESTORE[@]}"; do kscreen-doctor "output.${o%=*}.scale.${o#*=}" >/dev/null 2>&1; done
+	[ ${#SCALE_RESTORE[@]} -gt 0 ] && echo "desktop scale restored: ${SCALE_RESTORE[*]}" >> "$LOG"
+	SCALE_RESTORE=()
+}
+if [ -z "${KYTYPS5_DETACHED:-}" ] && [ "${KYTYPS5_NATIVE_SCALE:-1}" != 0 ] && [ "${XDG_SESSION_TYPE:-}" = wayland ] &&
+	[[ ${XDG_CURRENT_DESKTOP:-} == *KDE* ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+	while read -r name scale; do
+		[ -n "$name" ] && [ -n "$scale" ] && [ "$scale" != 1 ] && SCALE_RESTORE+=("$name=$scale")
+	done < <(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' |
+		awk '/^Output:/ {n=$3} /^[ \t]*Scale:/ && n != "" {print n, $2; n=""}')
+	if [ ${#SCALE_RESTORE[@]} -gt 0 ]; then
+		trap restore_scale EXIT
+		trap 'trap - EXIT; restore_scale; exit 143' TERM INT HUP
+		for o in "${SCALE_RESTORE[@]}"; do kscreen-doctor "output.${o%=*}.scale.1" >/dev/null 2>&1; done
+		echo "desktop scale 100% while the game runs (was ${SCALE_RESTORE[*]})" >> "$LOG"
+		sleep 1   # KWin and Xwayland pick up the new size before the screen is measured below
+	fi
+fi
+
 # The window is fullscreen at the display's mode, so the swapchain matches the screen.
 # BC-250 toolkit: gamescope's mode (the one picked in Steam's display settings, e.g. 2560x1440 on a 4K
 # monitor) is the size of Steam's Xwayland (:0); the connector's native mode (first line of modes) only
