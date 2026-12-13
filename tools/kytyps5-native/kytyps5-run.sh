@@ -112,6 +112,26 @@ for shipped in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
 			mkdir -p "$CONFIG/patches" && cp "$shipped" "$mine.new" && mv "$mine.new" "$mine" &&
 				sha256sum < "$mine" | cut -d' ' -f1 > "$stamp"
 		fi
+	elif [ -f "$mine" ]; then
+		# BC-250 toolkit: an edited copy stays, but gets the shipped "BC-250:" patches it lacks (by Name), so a toolkit
+		# update reaches it; the player's own patches and edits are kept.
+		python3 -I - "$shipped" "$mine" <<'PY'
+import re, sys
+shipped, mine = sys.argv[1], sys.argv[2]
+try:
+    src = open(shipped, encoding='utf-8').read()
+    s = open(mine, encoding='utf-8').read()
+    have = set(re.findall(r'<Metadata [^>]*Name="([^"]*)"', s))
+    add = [b for b in re.findall(r'  <Metadata [^>]*Name="BC-250:.*?</Metadata>\n', src, re.S)
+           if re.search(r'Name="([^"]*)"', b).group(1) not in have]
+    if add and '</Patch>' in s:
+        i = s.rindex('</Patch>')
+        open(mine + '.new', 'w', encoding='utf-8').write(s[:i] + ''.join(add) + s[i:])
+        import os; os.replace(mine + '.new', mine)
+        print('kytyps5-run: %d BC-250 patches added to %s' % (len(add), mine))
+except (OSError, ValueError, AttributeError) as e:
+    print('kytyps5-run: BC-250 patches not merged (%s)' % e, file=sys.stderr)
+PY
 	fi
 	break
 done

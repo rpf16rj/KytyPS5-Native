@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- BC-250 toolkit patches for Grand Theft Auto VI 01.002.001 (PPSA38500). hlx-extras.sh adds them to the shipped
+     VI-Patch file; kytyps5-run.sh adds the ones a player's own copy lacks (by Name), leaving the rest of it alone. -->
+<Patch>
+  <TitleID>
+    <ID>PPSA38500</ID>
+  </TitleID>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Render 1440p" Note="Fixed 2560x1440 render (scale 2/3 of 4K), the PS5's own target, instead of the dynamic resolution. Use only ONE render patch." Author="BC-250 toolkit (from ZiZc3/HSgod's 1080p patch)" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x066eadc0" Value="c78790000000abaa2a3fc78794000000abaa2a3fc3" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Render 1152p (PS5)" Note="Fixed 2048x1152 render (scale 1152/2160 of 4K), the PS5 base's resolution in this game, so the game's own TAA reconstructs 4K from it as on the PS5. Use only ONE render patch (720p, 1080p, 1152p or 1440p)." Author="BC-250 toolkit (from ZiZc3/HSgod's 1080p patch)" PatchVer="1.0" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x066eadc0" Value="c787900000008988083fc787940000008988083fc3" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Base (live)" Note="EXPERIMENTAL (BC-250 toolkit, mapa de settings do larp). Necessario para as opcoes 'BC-250:'. Ligue e reinicie o jogo uma vez; depois as opcoes ligam e desligam ao vivo. Hooks em frame_settings_mgr_apply (0x4373ce0) e needs_update (0x7376b90); rotina em 0x936a600." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x04373ce0" Value="e91b69ff04" />
+      <Line Type="bytes" Address="0x07376b90" Value="e9f23aff0190" />
+      <Line Type="bytes" Address="0x0936a600" Value="e86b8a00fb4c8d05f403000031c9410fb70085c07460e86f010000418b50040fbaf00f7225448b9403c4070000e8930100004585db7505e8710100004584c9742d899403c4070000eb24440fb69403c4070000e86d0100004585db7505e84b0100004584c97407889403c40700004983c008ffc1eb98e88a010000c6057e0a000001e95e9600fb803d720a0000007423488d05290a0000488d15e2090000b908000000488b74c8f8483b74caf8750fffc975f08b8f00080000e9d8c400fe80bff02200000075ec80bff32200000075e3554889e5534154574881eca80600004889fbe81e010000488db3080800004889e7b9d4000000f348a54c8d050003000031c9410fb70085c074314c8d1def08000041803c0b00741b4c8d1de1060000418b148b0fbaf00f7206895404bceb04885404bc4983c008ffc1ebc74c8d05be020000410fb70085c07424e83b0000004584c97414418b50040fbaf00f7206895404bceb04885404bc4983c008ebd44889df4889e6e847ca00fe4881c4a80600005f415c5b5de929ffffff450fb658024c8d0d2a090000470fb60c1941f6400301740a4c8d1d17090000450a0bc34c8d1d4c0600004589148b4c8d1d4108000041c6040b01c3488d35340200004531db0fb73e85ff742e0fbaf70f721139c7751e443b5604751841bb01000000c339c7750d443a5604750741bb01000000c34883c608ebcbc3565751488d35b1080000488d3d6a080000b908000000f348a5595f5ec3" />
+      <Line Type="bytes" Address="0x0936aa00" Value="d804010100000000e005010100000000e885010100000000a004020100000000b804030100000000ac050401000000009c05050100000000a405050100000000a985050100000000c404060100000000bc04060100000000dc04070100000000ec05070100000000f885070100000000040607010000000008060701000000000c06070100000000b404080100000000c004090100000000c8040a0100000000c8050b0100000000d0050b0100000000cc850b0100000000d0040c010000000084050c010000000000050d010000000014050e010000000020050e01000000006c850f0100000000d40410010000000088051101000000008c0511010000000090851101000000009185110100000000f804110100000000240512000000403f240513000000003f180514000000003f180515000000803e5c051600000000405c05170000008040dc05180000000000280519000000403f28051a000000003f64051b000000000060051c000200000060051d00010000007c051e000000000080051e0000000000d8051e000000000010061e000000000004051f000100000004052000020000001c05210000000000f005220000010000f405220080000000b805230001000000f404240000000000200625000000003f200626000000803f0805270000000000" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Preset tudo baixo" Note="Liga todas as opcoes 'BC-250:' de qualidade de uma vez. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c0" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Volumetricos baixo" Note="Neblina e raios de luz baixos; raymarch limitado. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c1" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Sombra do sol baixo" Note="directionalShadowQuality = 0. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c2" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Sombras locais baixo" Note="Sombras de postes, farois e luzes. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c3" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Sombras suaves baixo" Note="Bordas de sombra mais duras. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c4" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Sombras extras off" Note="Sombra de vidro baixa; sombra da grama e de particulas off. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c5" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Reflexos baixo" Note="Reflexos e espelhos baixos. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c6" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Agua baixo" Note="Agua: qualidade, luz, simulacao, ondas, tesselacao baixas; SSR off. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c7" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Iluminacao baixo" Note="lightingQuality = 0. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c8" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Particulas baixo" Note="Fumaca, faiscas, poeira. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0c9" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Pele SSS baixo" Note="Subsurface scattering da pele. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0ca" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Arvores baixo" Note="Arvores e impostores baixos; tesselacao das arvores off. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0cb" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Tesselacao off" Note="Tesselacao e relevo (POM) = 0. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0cc" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Decais baixo" Note="Marcas, sujeira, pichacoes. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0cd" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Cabelo e pelo baixo" Note="Pelo e simulacao de cabelo = 0. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0ce" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Motion blur off" Note="Motion blur desligado. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0cf" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Texturas baixo" Note="textureQuality = 0 (menos memoria, mais borrado). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d0" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Ray tracing off" Note="Sombras RT off e bvhQuality = 0. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d1" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia LOD 0.75" Note="lodScale = 0.75: objetos perdem detalhe mais perto. Nao junte com o patch 'LOD 50%' da comunidade. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d2" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia LOD 0.5" Note="lodScale = 0.5. Nao junte com o patch 'LOD 50%' da comunidade. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d3" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia grama 0.5" Note="grassLod = 0.5: detalhe da grama ate a metade da distancia. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d4" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia grama 0.25" Note="grassLod = 0.25. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d5" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Corte objetos pequenos 2" Note="smallCullThreshold = 2 (PS5: 1): objetos pequenos somem antes. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d6" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Corte objetos pequenos 4" Note="smallCullThreshold = 4. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d7" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Veiculos HD 0" Note="Nenhum veiculo em alto detalhe (PS5: 1). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d8" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia texturas 0.75" Note="texLodScale global = 0.75: texturas nitidas ate 3/4 da distancia. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0d9" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Distancia texturas 0.5" Note="texLodScale global = 0.5. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0da" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Streaming texturas baixo" Note="textureStreamingQuality = 0: menos memoria de texturas em streaming. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0db" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Upgrades textura 2 por frame" Note="maxTexUpgradesPerFrame = 2 (PS5: 5): menos picos ao carregar texturas, mais pop-in. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0dc" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Upgrades textura 1 por frame" Note="maxTexUpgradesPerFrame = 1. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0dd" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Limite texturas modelos baixo" Note="Teto de textura de pessoas, acessorios, veiculos e armas = baixo (menos memoria). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0de" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Texturas decoracao 1/2" Note="decorationResolutionShift = 1: texturas de decoracao na metade (aplica no frame reset). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0df" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Texturas decoracao 1/4" Note="decorationResolutionShift = 2. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e0" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Memoria cabelo baixo" Note="hairGpuMemoryBudget = baixo (PS5: 2). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e1" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Reflexo agua 256x128" Note="Resolucao do reflexo da agua 256x128 (PS5: 512x256). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e2" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: AO amostras 1" Note="ssroSampleCount = 1 (PS5: 2): oclusao ambiente mais barata, mais ruido. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e3" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Transmissao alpha baixo" Note="alphaTransmission = 0 (PS5: 2): luz atravessando folhas e tecidos. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e4" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Texturas nivel +0.5" Note="manualMipBias = 0.5 (PS5: 0): todas as texturas meio nivel mais grossas; menos banda de memoria. Equivalente por setting do 'Texture detail' do larp. Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e5" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Texturas nivel +1" Note="manualMipBias = 1: um nivel mais grosso (mais borrado). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e6" Value="01" />
+    </PatchList>
+  </Metadata>
+  <Metadata Title="Grand Theft Auto VI" Name="BC-250: Deepsurface baixo" Note="deepSurfaceQuality = 0 (PS5: 2): superficies com profundidade (lama, neve, areia?). Requer 'BC-250: Base (live)'. Liga e desliga na hora pelo menu do Kyty; o jogo aplica sozinho (sombras e reflexos podem piscar um frame)." Author="BC-250 toolkit" PatchVer="0.3" AppVer="01.002.001" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x0936b0e7" Value="01" />
+    </PatchList>
+  </Metadata>
+</Patch>

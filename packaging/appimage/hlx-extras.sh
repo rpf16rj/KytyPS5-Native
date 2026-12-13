@@ -38,6 +38,17 @@ unpack "$out/helixsr/HelixSR-$helixsr.zip" "HelixSR-$helixsr/THIRD_PARTY_NOTICES
 fetch https://github.com/ZiZc3/VI-Patch/releases/download/v1.7/PPSA38500-XML.zip \
 	497963a48bd79918b68c6e40c096cf1abaeafc447f5956a1c197975a6f18b478 "$work/vi-patch.zip"
 unpack "$work/vi-patch.zip" 01.002.001/PPSA38500.xml "$out/patches/PPSA38500.xml"
+# BC-250 toolkit: its own GTA VI patches (render size, live graphics settings) after VI-Patch's, in the same file.
+python3 -I - "$src/beta/patches/PPSA38500-bc250.xml" "$out/patches/PPSA38500.xml" <<'PY'
+import re, sys
+extra = open(sys.argv[1], encoding='utf-8').read()
+path = sys.argv[2]
+s = open(path, encoding='utf-8').read()
+blocks = re.findall(r'  <Metadata [^>]*Name="BC-250:.*?</Metadata>\n', extra, re.S)
+i = s.rindex('</Patch>')
+open(path, 'w', encoding='utf-8').write(s[:i] + ''.join(blocks) + s[i:])
+print('hlx-extras: %d BC-250 patches added to PPSA38500.xml' % len(blocks))
+PY
 
 # NVIDIA's NGX SDK headers (DLSS SDK 310.9.x, 2026-10-16), the package's pin.
 ngx=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/include
