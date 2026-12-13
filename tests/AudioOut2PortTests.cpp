@@ -1,6 +1,7 @@
 #include "libs/audio.h"
 #include "libs/audio_internal.h"
 #include "libs/errno.h"
+#include "libs/padPorts.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,11 @@ bool                              g_block_outputs = false;
 std::vector<int>                  g_blocked_output;
 std::atomic_uint64_t              g_process_time {0};
 std::atomic_bool                  g_process_time_frozen {false};
+// Run the binary once without and once with KYTY_AUDIO2_PUSH_WAIT_SLOT=1.
+const bool g_push_wait_slot = [] {
+	const char* v = std::getenv("KYTY_AUDIO2_PUSH_WAIT_SLOT");
+	return v != nullptr && v[0] == '1' && v[1] == '\0';
+}();
 
 void Check(bool value, const char* text) {
 	if (!value) {
@@ -516,9 +522,10 @@ void TestSynchronousDevicePushBypassesModelledQueue() {
 	SetPcm(port, pcm);
 	ResetOutputCalls();
 
+	const auto start = g_process_time.load();
 	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "first sync push failed");
 	SetPcm(port, pcm);
-	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK,
+	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK && g_process_time - start < 10667,
 	      "device-paced sync push was blocked by modelled queue");
 	const auto calls = OutputCalls();
 	Check(calls.size() == 2, "sync pushes did not reach the device backend");
@@ -526,6 +533,29 @@ void TestSynchronousDevicePushBypassesModelledQueue() {
 
 	AudioOut2::AudioOut2PortDestroy(port);
 	AudioOut2::AudioOut2ContextDestroy(context);
+}
+
+// With KYTY_AUDIO2_PUSH_WAIT_SLOT=1 a synchronous push returns with a free queue entry, whether
+// the device or the modelled queue paces it.
+void TestSynchronousPushLeavesFreeEntry() {
+	uint32_t pcm[512] {};
+	uint32_t available = 0;
+	for (const uint32_t depth: {1u, 2u}) {
+		for (const bool with_pcm: {false, true}) {
+			const auto context = CreateContext(depth);
+			const auto port    = CreatePort(context, MakeParam());
+			for (int push = 0; push < 2; push++) {
+				if (with_pcm) {
+					SetPcm(port, pcm);
+				}
+				Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "sync push failed");
+				Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, nullptr, &available) == OK,
+				      "a sync push returned with a full queue");
+			}
+			AudioOut2::AudioOut2PortDestroy(port);
+			AudioOut2::AudioOut2ContextDestroy(context);
+		}
+	}
 }
 
 void TestFloat12ChannelPortOutputsPcm() {
@@ -589,9 +619,16 @@ void TestHandleWithoutPcmDoesNotBypassQueue() {
 	      "device port create failed");
 	ResetOutputCalls();
 
-	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "empty sync push failed");
-	Check(AudioOut2::AudioOut2ContextPush(context, 0) != OK,
-	      "handle without PCM bypassed queue backpressure");
+	if (g_push_wait_slot) {
+		// The push waits for its 512-sample grain to drain from the queue.
+		const auto start = g_process_time.load();
+		Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "empty sync push failed");
+		Check(g_process_time - start >= 10667, "handle without PCM bypassed queue backpressure");
+	} else {
+		Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "empty sync push failed");
+		Check(AudioOut2::AudioOut2ContextPush(context, 0) != OK,
+		      "handle without PCM bypassed queue backpressure");
+	}
 	Check(OutputCalls().empty(), "empty push reached the device backend");
 
 	AudioOut2::AudioOut2PortDestroy(port);
@@ -637,7 +674,8 @@ void TestQueueDrainsAtExactGrainRate() {
 }
 
 // The query rejects two null outputs and an unknown context, leaving the outputs alone, and
-// writes both levels before it reports NOT_READY for a queue with no free entry.
+// writes both levels before it reports NOT_READY for a queue with no free entry. With
+// KYTY_AUDIO2_PUSH_WAIT_SLOT=1 a push to an unknown context fails the same way.
 void TestQueueLevelResults() {
 	constexpr int invalid_param = static_cast<int>(0x80268001u);
 	constexpr int not_ready     = static_cast<int>(0x80268008u);
@@ -662,6 +700,12 @@ void TestQueueLevelResults() {
 	              invalid_param &&
 	          queued == 7 && available == 7,
 	      "a destroyed context answered the level query");
+	// Without the switch a synchronous push to an unknown context waits forever (as before).
+	if (g_push_wait_slot) {
+		Check(AudioOut2::AudioOut2ContextPush(context, 0) == invalid_param &&
+		          AudioOut2::AudioOut2ContextPush(context, 1) == invalid_param,
+		      "a destroyed context accepted a push");
+	}
 }
 
 void TestPcmCopiedBeforeScratchBufferReuse() {
@@ -723,6 +767,48 @@ void TestAdvancedGrainsPlayOldestFirst() {
 	      "queue-level query failed");
 	Check(queued == 2 && available == 2, "pushed grains left the queue level");
 	g_process_time_frozen = false;
+	AudioOut2::AudioOut2ContextDestroy(context);
+}
+
+// AudioOut2PortGetState tells a title where a port plays. Only a DualSense has the pad speaker (3) and
+// vibration (6) ports; a DualShock 4 has neither, and a title that feeds them congests the pad's Bluetooth
+// output until its input stops (PPSA38500). So those two ports report output 4 only when the active pad is
+// a DualSense, and the main output otherwise.
+void TestPadPortsFollowTheActivePad() {
+	auto make = [](uint16_t port_type) {
+		PortParam param    = MakeParam();
+		param.port_type    = port_type;
+		return param;
+	};
+	for (const uint16_t pad_port: {uint16_t {3}, uint16_t {6}}) {
+		const auto context = CreateContext();
+		const auto port    = CreatePort(context, make(pad_port));
+
+		Libs::Controller::SetActiveControllerHasDualSensePorts(false);
+		PortState state {};
+		Check(AudioOut2::AudioOut2PortGetState(port, AsState(&state)) == OK,
+		      "pad port state without a DualSense failed");
+		Check(state.output == 1, "a pad port claimed a DualSense output without one");
+
+		Libs::Controller::SetActiveControllerHasDualSensePorts(true);
+		Check(AudioOut2::AudioOut2PortGetState(port, AsState(&state)) == OK,
+		      "pad port state with a DualSense failed");
+		Check(state.output == 4, "a pad port did not report the DualSense output");
+
+		Libs::Controller::SetActiveControllerHasDualSensePorts(false);
+		AudioOut2::AudioOut2PortDestroy(port);
+		AudioOut2::AudioOut2ContextDestroy(context);
+	}
+
+	// Ports that are not the pad's keep their own answers either way.
+	const auto context = CreateContext();
+	const auto main    = CreatePort(context, make(0));
+	Libs::Controller::SetActiveControllerHasDualSensePorts(true);
+	PortState state {};
+	Check(AudioOut2::AudioOut2PortGetState(main, AsState(&state)) == OK && state.output == 1,
+	      "the main output followed the pad");
+	Libs::Controller::SetActiveControllerHasDualSensePorts(false);
+	AudioOut2::AudioOut2PortDestroy(main);
 	AudioOut2::AudioOut2ContextDestroy(context);
 }
 
@@ -997,6 +1083,9 @@ int main() {
 	TestConcurrentCreates();
 	TestContextDestroyCancelsPendingCreate();
 	TestSynchronousDevicePushBypassesModelledQueue();
+	if (g_push_wait_slot) {
+		TestSynchronousPushLeavesFreeEntry();
+	}
 	TestFloat12ChannelPortOutputsPcm();
 	TestAsynchronousDevicePushKeepsQueueBounded();
 	TestHandleWithoutPcmDoesNotBypassQueue();
@@ -1006,10 +1095,12 @@ int main() {
 	TestPcmCopiedBeforeScratchBufferReuse();
 	TestAdvancedGrainsPlayOldestFirst();
 	TestPortGainAndValidation();
+	TestPadPortsFollowTheActivePad();
 	TestObjectGainAndAmbisonics();
 	TestObjectBusRouting();
 	TestBlockedPushOnlyHoldsItsContext();
 	Check(AudioOut2::AudioOut2UserDestroy(g_user_handle) == OK, "test user destroy failed");
-	std::printf("AudioOut2PortTests: all cases passed\n");
+	std::printf("AudioOut2PortTests: all cases passed (KYTY_AUDIO2_PUSH_WAIT_SLOT %s)\n",
+	            g_push_wait_slot ? "on" : "off");
 	return 0;
 }

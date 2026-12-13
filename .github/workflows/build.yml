@@ -239,7 +239,7 @@ jobs:
         run: |
           # wineg++ from Arch's wine, as the kytyps5-native-git package builds the helper.
           docker run --rm -v "$PWD":/src -w /src archlinux:base-devel bash -c '
-            pacman -Syu --noconfirm --needed wine libarchive curl >/dev/null
+            pacman -Syu --noconfirm --needed wine libarchive curl spirv-tools >/dev/null
             packaging/appimage/hlx-extras.sh _Build/hlx-extras
             chown -R '"$(id -u):$(id -g)"' _Build/hlx-extras'
 
@@ -319,7 +319,7 @@ jobs:
             if [ -n "$prev" ] && git rev-parse -q --verify "refs/tags/$prev" > /dev/null; then
               echo "## Changes since $prev"
               echo
-              git log --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA" | head -n 80
+              git log -n 80 --no-merges --format='- %s (%h)' "$prev..$GITHUB_SHA"
             else
               echo "## Changes"
               echo
