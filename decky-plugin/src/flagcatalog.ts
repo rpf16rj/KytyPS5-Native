@@ -53,6 +53,10 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_SYNC_FASTPATH", "Lockless sync fast path", "Off", "Event flag waits and semaphores skip the lock while no thread is queued"),
           f("KYTY_EQUEUE_WAKE_ALL", "Wake every event-queue waiter", "Off", "Adding or triggering an event wakes all threads waiting on the queue"),
+          f("KYTY_EVENT_FLAG_WAKE_UNLOCKED", "Wake event-flag waiters after unlock", "Off", "Waiters an event-flag Set releases are woken after the flag's lock is left, not under it, so other threads wait less for that lock. A line in ~/.config/KytyPS5-Native/live also changes it while a game runs. Not measured in a game"),
+          f("KYTY_GUEST_MUTEX_FAST", "Fast game mutexes", "Off", "A contended game mutex spins before sleeping and waiters are not handed the mutex in strict order until they have waited the starvation limit. Off: every unlock hands it to the first waiter, as before. The open-world title streams harder with it and overflowed its streaming buffer at load"),
+          f("KYTY_GUEST_MUTEX_SPIN", "Mutex spin tries", "256", "How often a contended game mutex is tried before the thread sleeps; 0 sleeps at once", nums("0", "64", "1024")),
+          f("KYTY_GUEST_MUTEX_STARVE_US", "Mutex starvation limit (us)", "1000", "A thread that has waited this long for a game mutex gets it handed over at the next unlock", nums("250", "4000")),
         ],
       },
       {
@@ -73,6 +77,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Shaders and registers",
         flags: [
+          f("KYTY_NATIVE_GPU_GS_CUS_PER_SH", "Geometry waves: CUs per shader array", "Off", "Geometry (NGG) waves start only on the first N CUs of each shader array; pixel, hull and compute waves keep every CU. For the BC-250 stall with heavily instanced draws at more than 24 CUs; 6 is the factory 24 CUs' share. Frame-time cost not measured", nums("4", "6", "8", "10", "12")),
           f("KYTY_NATIVE_GPU_PS5_REGS", "PS5 register settings", "hqd,kfd_gds,shmem", "Register settings applied in native mode; align also sets DWORD alignment (SAROS)", [
             ["hqd,kfd_gds,shmem", "Standard"],
             ["hqd,kfd_gds,shmem,align", "Standard + align"],
@@ -93,6 +98,12 @@ export const FLAG_TABS: FlagTab[] = [
               ["1", "On"],
               ["0", "Off"],
               ["2", "GPU side only"],
+            ]),
+            needs: "amm_winmap",
+          },
+          {
+            ...f("KYTY_AMM_WINMAP_BATCH", "Batch window operations", "On", "With batched memory mapping on, window operations wait until the batching scope ends and go to the kernel together; Off sends one batch per mapping call. For diagnosis", [
+              ["0", "Off"],
             ]),
             needs: "amm_winmap",
           },
@@ -129,9 +140,14 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NATIVE_GPU_PACK_RESTORE", "Pack restored registers", "Off", "Adjacent restored registers go out in one packet: same values, fewer dwords. Not measured"),
           f("KYTY_NATIVE_GPU_TRANSLATE_FAST", "Faster command translation", "On", "The translator keeps its register copies between calls instead of copying them each time: same output, about 4-10% less translation time in MastaG's bench. Not measured in a game here"),
           f("KYTY_NATIVE_GPU_TRANSLATE_SPLIT", "Translation helper thread", "Off", "A helper thread does the translator's memory-reference work alongside it: same output, about 5-8% less with the faster translation. Slower when the translating thread has under two CPUs of its own (two threads of one core included). Not measured in a game here"),
+          f("KYTY_NATIVE_GPU_REGISTER_ONCE", "Copy unpatched register runs at once", "Off", "Register packets that none of the active patches can change skip the per-register walk and are copied in runs: same output (dmorazasanchez's; on by default in his build). Not measured in a game here"),
           f("KYTY_NATIVE_GPU_FLATTEN_BOUND", "Free the idle flatten buffer", "Off", "Frees the kept command-flattening buffer (over 4 MiB) after 1024 command buffers in a row used under a quarter of it. The next large one grows it again. From a code review, not a title seen growing it"),
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Behind an earlier GT7 freeze"),
+          f("KYTY_NATIVE_GPU_COND_WAITS_NATIVE", "Keep conditional waits on the GPU", "Off", "A game's wait inside a conditional block stays on the GPU instead of cutting the command buffer there, which drops the block with the rest of the buffer (Cralant's PR 42; on by default in his build). Not measured here"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE", "Slice open streams", "Off", "Long graphics streams are cut at chunk boundaries"),
+          f("KYTY_NATIVE_GPU_STREAM_SLICE_DW", "Slice size (dwords)", "20480", "Bound of one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("10240", "40960", "0")),
+          f("KYTY_NATIVE_GPU_STREAM_SLICE_WORK", "Slice work items", "240", "Draws and dispatches in one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("120", "480", "0")),
+          f("KYTY_NATIVE_GPU_STREAM_SLICE_MS", "Slice time (ms)", "4", "Time one slice may span; acts only with \"Slice open streams\" on; 0 removes this bound", nums("2", "8", "0")),
           f("KYTY_NATIVE_GPU_REWIND_RELEASE", "End stream before rewind waits", "Off", "Ends the open stream before inlining sleeps on a rewind wait"),
           f("KYTY_NATIVE_GPU_PICK_CURSOR", "Rotating slot cursor", "Off", "Submission slots are searched from a rotating start"),
           f("KYTY_NATIVE_GPU_SPIN_PACER", "GPU spin pacer", "Keep", "Leaves out a game's GPU frame-pacer dispatch. Wolverine skips it", [
@@ -145,6 +161,14 @@ export const FLAG_TABS: FlagTab[] = [
           ]),
           f("KYTY_AGC_EVENT_DATA_PACKED", "Packed interrupt event data", "Off", "Interrupt event data carries the context id in its upper half"),
           f("KYTY_GPU_DRAIN_IN_SUBMIT_WAIT", "Work while waiting for a flip slot", "Off", "The GPU thread runs queued host commands while it waits"),
+          f("KYTY_NATIVE_GPU_ACB_CUS_PER_SH", "Async compute CU cap", "Off", "Experiment: the game's asynchronous compute runs on at most this many CUs of each shader array, graphics keeps all; 6 is a factory 24-CU BC-250's share. For the GTA VI async compute question, not a setting", nums("4", "6", "8")),
+          {
+            ...f("KYTY_NATIVE_GPU_STOP_SKIP_KFD", "Compute queue teardown at stop", "Skip after a stall", "When a game stops, Kyty destroys its compute queues; after a GPU stall that is left to process exit, because a teardown then frees a queue twice and takes the kernel down. Always skip / Never skip override that", [
+              ["1", "Always skip"],
+              ["0", "Never skip"],
+            ]),
+            needs: "stop_skip_kfd",
+          },
         ],
       },
       {
@@ -157,6 +181,23 @@ export const FLAG_TABS: FlagTab[] = [
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
           f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
+          {
+            ...f("KYTY_PRESENT_DIRECT_DETILE", "Direct detile into the frame", "Off", "Native mode: the game's display buffer is detiled straight into the presented frame, 3 full-screen passes a frame instead of 5 (no mirror copy, no texture-cache image). Saros 17.24 -> 17.08 ms a frame (3+3 runs), same picture; checked on 7 titles. Titles with other layouts or a colour conversion keep the old path", [
+              ["1", "On"],
+            ]),
+            needs: "present_direct_detile",
+          },
+          {
+            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "With VRR in use the next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), so 60 Hz is 60 and not 59.8: Astro Bot 16.720 -> 16.667 ms a frame. Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
+              ["1", "On"],
+              ["0", "Log only"],
+            ]),
+            needs: "vrr_anchor",
+          },
+          {
+            ...f("KYTY_MENU_LEGACY", "Home menu: old menu", "Off", "The old Home menu instead of the new one. The new menu is a side panel with tabs (L1 / R1) and PS5 button icons; Left / Right change values, Cross opens and runs rows; the upscaler, frame generation and a live render resolution are applied together with Square, then kept or undone after 15 s; Triangle held resets a row; Exit and Restart ask in a small card; after a change that needs a restart the menu offers one. Temporary: the old menu goes once the new one is checked"),
+            needs: "menu_legacy",
+          },
         ],
       },
     ],
@@ -192,6 +233,13 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Host memory",
         flags: [
           f("KYTY_MALLOC_MMAP_THRESHOLD", "Allocator mmap threshold", "glibc's", "Fixes glibc's threshold. SAROS kept 20-70 MiB freed memory instead of 433 MiB", nums("1M", "4M", "16M", "32M")),
+          f("KYTY_DIRECT_MEMORY_SHRINK_MB", "Shrink game memory (MiB)", "0", "Tells the game this many MiB less direct memory than a PS5 gives, for a game that fills all of it (Demon's Souls) so an upscaler fits. The game may stream less detail. Applies at the next start", [
+            ["0", "Off"],
+            ["1024", "1024"],
+            ["1536", "1536 (Demon's Souls default)"],
+            ["2048", "2048"],
+            ["3072", "3072"],
+          ]),
           {
             ...f("KYTYPS5_OOM_ADJ", "Out of memory: keep the game", "Off", "When RAM runs out, Linux's OOM killer ends one process. On: Kyty and what it starts get a lower oom_score_adj than the session's 200 (system services have 0), so another process is ended first; gamescope and its Xwayland (the screen the game runs on) get the same value and keep it after the game; HLX's helper stays first in line. Needs passwordless sudo for choom (the game's log says when it is refused). It does not add memory: a game that needs more than there is still runs out", [
               ["-500", "On (-500)"],
@@ -288,6 +336,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Network",
         flags: [
+          f("KYTY_DATA_MOUNT", "Writable /data for the game", "Off", "Gives the game a writable /data folder of its own (_Data/<title id>, also as /SYSTEM_ROOT/data). Gran Turismo 7's offline patch keeps its dealership list there; without it that store shows a loading error"),
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
         ],
       },
@@ -325,6 +374,18 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "upscaler_fit",
           },
           {
+            ...f("KYTY_HLX_DEFER_FREE", "Free after the GPU is done", "Off", "When HLX FSR 4, HLX DLSS or FSR 3.1 (Kyty) stops during play (out of memory, a menu switch), its images are freed only once the GPU has finished every frame that still reads them, instead of after a fixed one-second wait. Without it a frame queued behind a slow one can read freed memory and hang the GPU (Demon's Souls, 13 Dec). At most two stopped sets wait, each at most 10 s"),
+            needs: "hlx_defer_free",
+          },
+          {
+            ...f("KYTY_UPSCALER_RR_COMPOSITE", "Upscale at the final composite", "Off", "Demon's Souls: with an upscaler picked and a lower Render resolution, the upscaler works at the game's final composite and writes the output size. Needed there because the game's TAA writes at its render size, so an upscaler at the TAA upscales nothing. On in its title defaults"),
+            needs: "rr_composite",
+          },
+          {
+            ...f("KYTY_RENDER_SCALE_CINEMATIC", "Scale the Cinematic mode too", "Off", "Demon's Souls: Render resolution Scale below 100 also lowers the Cinematic mode's 4K by the same percentage (80 %: 3072x1728), not only the Performance mode's 1440. Applies at the next start. On in its title defaults"),
+            needs: "cinematic_scale",
+          },
+          {
             ...f("KYTY_HLX_SKIP_GUARD", "Skip list: drop stale lines", "Off", "HLX FSR 4 leaves out a shader set for good once a game ended while that set was being built (HelixSR's HLX_FSR_skip.txt); a slower set then runs (GTA VI: 10.4 instead of 5.0 ms a frame). On: at the game's start, lines written under another vkd3d-proton (d3d12core.dll) than the one in use are dropped, the file kept as a backup first; lines for the one in use stay"),
             needs: "hlx_skip_guard",
           },
@@ -332,6 +393,17 @@ export const FLAG_TABS: FlagTab[] = [
             ...f("KYTY_HLX_SKIP_RETRY", "Skip list: one more try", "Off", "HelixSR cannot tell a shader set that fails to build from a game stopped (from Steam, a time limit, out of memory) while it was building: either leaves the set out for good. On: at the game's start, a line for the vkd3d-proton in use seen for the first time is dropped (the file kept as a backup first) and noted; if HelixSR writes it again, it stays. A set that really fails is built, and fails, once more"),
             needs: "hlx_skip_retry",
           },
+          f("KYTY_HLX_PREWARM", "Prewarm the helper", "On", "HLX's Vulkan route loads its upscaler before the first frame; Off loads it at the first frame", [
+            ["0", "Off"],
+          ]),
+          f("KYTY_HLX_PRERECORD", "Prerecord the frame", "Off", "The helper records the frame's upscale commands while the GPU still renders up to the hand-off (dmorazasanchez's; on in his build). Not measured here"),
+          f("KYTY_HLX_EARLY_START", "Start at the boundary", "Off", "The prepared job is submitted at the hand-off and waits on the GPU instead of the CPU. Needs \"Prerecord the frame\". Not measured here"),
+          f("KYTY_HLX_END_AT_BOUNDARY", "End the stream at the boundary", "Off", "With \"Start at the boundary\": the game's command stream ends right after the hand-off piece. Not measured here"),
+          f("KYTY_HLX_EARLY_RELEASE", "Release the rest early", "Off", "The rest of the frame goes to the GPU as soon as the helper has its job, waiting there for it, instead of after the helper is done. Not measured here"),
+          f("KYTY_HLX_RT", "Real-time hand-off thread", "Off", "Kyty's HLX hand-off thread (and the helper's Vulkan frame loop) at real-time priority 15. Not measured here"),
+          f("KYTY_FSR3_QUEUE", "FSR 3.1 (Kyty) on the graphics queue", "Compute queue", "FSR 3.1 (Kyty) runs on the graphics queue instead of a compute queue (where it does not wait behind the game)", [
+            ["graphics", "Graphics"],
+          ]),
         ],
       },
     ],
@@ -341,6 +413,16 @@ export const FLAG_TABS: FlagTab[] = [
     title: "Advanced",
     note: "Logging and diagnostics: for chasing a problem. Several cost frame time or memory; turn them off afterwards.",
     sections: [
+      {
+        title: "Render resolution backends",
+        flags: [
+          f("KYTY_RENDER_MODE_TABLE", "Demon's Souls / GT7 size patch", "On", "Off: Render resolution writes nothing into these games before they start; they render at their own sizes"),
+          f("KYTY_RENDER_STEP_TABLE", "Wolverine size patch", "On", "Off: Render resolution leaves Wolverine's resolution steps as the game has them"),
+          f("KYTY_RENDER_DRS_BOUNDS", "Saros dynamic resolution bounds", "On", "Off: Render resolution leaves Saros's dynamic resolution bounds as the game sets them"),
+          f("KYTY_RENDER_DRS_LOCK", "Saros: one fixed size", "Off", "Diagnostic: the dynamic resolution minimum is set to the maximum, so Saros renders at one size"),
+          f("KYTY_RENDER_FIXED_TIER", "Astro Bot fixed tier", "On", "Off: Render resolution leaves Astro Bot's own Fixed Resolution setting alone"),
+        ],
+      },
       {
         title: "Logging",
         flags: [

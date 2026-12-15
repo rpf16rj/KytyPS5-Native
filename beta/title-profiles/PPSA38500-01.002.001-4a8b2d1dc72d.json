@@ -414,11 +414,9 @@
     "keep_taa_shader_hashes": [
      "f04bb0d015b87db4",
      "bf5294393cabf721",
-     "5ce35234bfeffb1f",
-     "ac7b3d2a9e05ab85",
-     "93d8e45d1163a218"
+     "5ce35234bfeffb1f"
     ],
-    "keep_taa_note": "Only with KYTY_UPSCALER_KEEP_TAA_HASHES=1 (default off). From addigaz, dmorazasanchez/KytyPS5-Native---BC-250-HelixSR- PR #9: focus-view depth of field f04bb0d015b87db4 (120x68), bf5294393cabf721 (compute), 5ce35234bfeffb1f; pause/loading blur pyramid ac7b3d2a9e05ab85, 93d8e45d1163a218. While one runs (hold 0.12 s) the title's TAA is kept and HLX upscales its resolved scene. Not verified on our tree; the PR reports 30 -> 18 fps for keeping the TAA every frame, so expect focus-view fps to drop.",
+    "keep_taa_note": "Only with KYTY_UPSCALER_KEEP_TAA_HASHES=1. From addigaz, dmorazasanchez/KytyPS5-Native---BC-250-HelixSR- PR #9: focus-view depth of field f04bb0d015b87db4 (120x68), bf5294393cabf721 (compute), 5ce35234bfeffb1f. While one runs (hold 0.12 s) the title's TAA is kept and HLX upscales its resolved scene. The pause/loading blur pyramid hashes ac7b3d2a9e05ab85 and 93d8e45d1163a218 are deliberately left out: they also run during normal in-game vehicle transitions and switch the route to keep the title's TAA, which blurs the image while driving (#30); pause and loading frames keep the usual reconstruction. Not verified on our tree; the PR reports 30 -> 18 fps for keeping the TAA every frame, so expect focus-view fps to drop.",
     "hdr": {
      "shader_hash": "72d4117c259f8461",
      "scene_format": 36,
@@ -440,7 +438,7 @@
     "composite_shader_hashes": [
      "8331313a188faafa"
     ],
-        "hdr_composite_shader_hashes": ["7012ebb0c0343d64"],
+        "hdr_composite_shader_hashes": ["7012ebb0c0343d64"], "hdr_ui_blend_shader_hashes": ["b5196ef797c3effc"],
         "hdr_composite_note": "HDR output (2026-12-11, two profile-only runs): 72d4117c259f8461 and b5196ef797c3effc draw into a 4K format-6 intermediate, 7012ebb0c0343d64 (3-vertex) writes the 3840x2160 2_10_10_10 display (standard order, tile 27, no DCC); the UI is expected after it (not yet confirmed). Frame generation copies the display after it, as the title PQ-encoded it.",
     "composite_note_1080": "At output 1080 the title draws its scene into the 1920x1080 8_8_8_8 display with 8331313a188faafa (one 3-vertex draw, no upscale), then its UI (c7603b87d980e3fb, ~138 draws): frame generation takes the HUD-less frame after it there."
    }
