@@ -1026,7 +1026,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 	    info->type == Common::HostException::ExceptionType::AccessViolation &&
 	    info->trap_number == 13;
 
-	// `int 0x41` (cd 41) is how some PS5 titles raise a fatal assert. User mode
+	// `int 0x41` (cd 41) is how some PS5 titles (RAGE's among them) raise a fatal assert. User mode
 	// reaches the kernel-only vector as #GP with error code (0x41 << 3) | 2 = 0x20a.
 	const bool guest_int41 = general_protection && IsReadableRange(info->exception_address, 2) &&
 	                         reinterpret_cast<const uint8_t*>(info->exception_address)[0] == 0xcd &&
@@ -1880,7 +1880,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
-	// GTA VI graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
+	// PPSA38500 graphics settings: off unless KYTY_GRAPHICS_SETTINGS names a file (loader/graphicsSettings.h).
 	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front());
 	Common::WriteFpEnv(Common::GuestFpEnv);
 	if (libc != nullptr && libc->dynamic_info->init_vaddr != 0) {
