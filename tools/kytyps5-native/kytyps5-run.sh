@@ -1,7 +1,7 @@
 #!/bin/bash
 # Plays a PS5 game in KytyPS5-Native from a Steam shortcut (the Decky plugin adds them).
 # Usage (Steam launch options): kytyps5-run.sh "<game folder or .zar>" [--keep-steam] [--console-language=<0-29>]
-#                                [--addcont-dir=<folder>] [--ps5-pro[=Linear|DLSS|FSR]]
+#                                [--addcont-dir=<folder>]
 #        (the launcher's Run): kytyps5-run.sh "<game>" --launcher -- <the emulator's arguments, --game included>
 #        (gamescope-session-plus): kytyps5-run.sh --install-session-wrapper | --remove-session-wrapper
 #
@@ -109,7 +109,6 @@ LAUNCHER=0
 LAUNCHER_ARGS=()
 LANGUAGE_ARGS=
 ADDCONT_DIRS=()
-PS5_PRO=
 rest=0
 for arg in "${@:2}"; do
 	if [ "$rest" = 1 ]; then
@@ -122,8 +121,6 @@ for arg in "${@:2}"; do
 	--) [ "$LAUNCHER" = 1 ] && rest=1 ;;
 	--addcont-dir=*) ADDCONT_DIRS+=("${arg#*=}") ;;
 	--console-language=*) LANGUAGE_ARGS="--console-language ${arg#*=}" ;;
-	--ps5-pro) PS5_PRO=Linear ;;
-	--ps5-pro=*) PS5_PRO=${arg#*=} ;;
 	esac
 done
 # A shortcut to a .zar whose game was unpacked into a folder of the same name (the .zar removed since): the folder.
@@ -544,20 +541,6 @@ fi
 # unpacked into ~/.local/share/KytyPS5-Native/hlx) and Proton 11.0 (proton-cachyos-native-bc250, or Steam's Proton 11.0). Without them an HLX upscaler falls back to the game's own.
 # Variables from the env file above win.
 EXTRA_ARGS=()
-# BC-250 toolkit: --ps5-pro[=Linear|DLSS|FSR] (a "(PS5 Pro)" shortcut) or KYTYPS5_PS5_PRO in the env file runs the game
-# in Kyty's experimental PS5 Pro mode (--trinity) with that PSSR upscaler. Only titles whose param.json has the Pro bit
-# (attribute3 bit 22) switch to it; the others start as on a PS5. The launcher passes its own Pro setting.
-PS5_PRO=${PS5_PRO:-${KYTYPS5_PS5_PRO:-}}
-if [ -n "$PS5_PRO" ] && [ "$PS5_PRO" != 0 ] && [ "$LAUNCHER" = 0 ]; then
-	case $PS5_PRO in
-	1 | [Ll]inear) PS5_PRO=Linear ;;
-	[Dd][Ll][Ss][Ss]) PS5_PRO=DLSS ;;
-	[Ff][Ss][Rr]) PS5_PRO=FSR ;;
-	*) echo "PS5 Pro: unknown PSSR upscaler '$PS5_PRO', using Linear" >> "$LOG"; PS5_PRO=Linear ;;
-	esac
-	EXTRA_ARGS+=(--trinity --pssr-upscaler "$PS5_PRO")
-	echo "PS5 Pro mode requested (--trinity, PSSR upscaler $PS5_PRO)" >> "$LOG"
-fi
 # BC-250 toolkit: HLX upscales to the display height (SCREEN, gamescope's mode),
 # not to the title's fixed 4K.
 # KYTY_UPSCALE_OUTPUT=auto (default) | <720-2158> | 2160 (the title's own output, upstream behaviour).
