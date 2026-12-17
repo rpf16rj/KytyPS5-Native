@@ -155,15 +155,35 @@ struct NativeDisplayDcc {
 	uint64_t registered_dcc = 0;
 	uint32_t dcc6           = 0;
 	uint32_t dcc7           = 0;
+	uint32_t control        = 0; // the title's CB_COLORn_DCC_CONTROL
 	uint32_t width          = 0;
 	uint32_t height         = 0;
 };
 bool ShadowDisplayDccOf(uint64_t plain, NativeDisplayDcc* out);
+// A video-out buffer's DCC layout, by the title's CB_COLORn_DCC_CONTROL (MAX_UNCOMPRESSED_BLOCK_SIZE bits 3:2,
+// MAX_COMPRESSED_BLOCK_SIZE bits 6:5, INDEPENDENT_64B_BLOCKS bit 9, INDEPENDENT_128B_BLOCKS bit 20).
+// Readable: the layout the texture unit was measured to read right (independent 64B blocks, 64B max compressed: GT7,
+// Ghost of Yotei, 0x80208); others (Hollow Knight: Silksong's 256B blocks, not independent, 0x48) showed colour noise
+// through the copy pass and the import. Importable: a layout the DCC import modifiers describe (256B max uncompressed,
+// as RADV's descriptors always use).
+inline bool DisplayDccTextureReadable(uint32_t control) {
+	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) == 0u && (control & (1u << 9u)) != 0 &&
+	       (control & (1u << 20u)) == 0;
+}
+inline bool DisplayDccImportable(uint32_t control) {
+	return ((control >> 2u) & 3u) == 2u && ((control >> 5u) & 3u) <= 2u;
+}
+// The presenter shows such buffers through the DCC import with the CB's decompress (KYTY_PRESENT_DCC_IMPORT 1 or 3, the
+// carve's conditions, and a driver that offers every layout: patch 0008 with the decompress). Where it does not, the
+// translator draws video-out buffers whose layout is not readable without DCC (nativePm4.cpp, fix_display_dcc).
+// SetDisplayDccDecompressImport / DisplayDccDecompressImport: nativePm4.h.
 // KYTY_PRESENT_DCC_COMPARE set (with the native GEM primary path): DCC display buffers are carved at registration.
 bool DccCompareCarveWanted();
 // The presenter's device offers the DCC import modifier (vulkanWindow.cpp, once after device creation). Until it is set,
 // and when it is false, DccCompareCarveWanted is false: no carve and no whole-block plain copies.
 void SetDccImportDriverOffered(bool offered);
+// The driver also offers every layout's modifier, with the CB's decompress for the unreadable ones (vulkanWindow.cpp).
+void SetDccDecompressDriverOffered(bool offered);
 // KYTY_PRESENT_DCC_IMPORT: the presenter showed the buffer whose plain copy is `plain` through its DCC import with
 // metadata `dcc` (ok), or could not (!ok, the copy pass comes back). True when that changed the buffer's state.
 bool ShadowDisplayImported(uint64_t plain, uint64_t dcc, bool ok);
@@ -176,6 +196,12 @@ bool DccImportFreesPlain();
 void ShadowTakeReleasedDmabufs(std::vector<uint64_t>& out);
 // GEM backing's block size (16 MiB unless KYTY_NATIVE_GPU_BLOCK_MIB).
 uint64_t ShadowGemBlockSize();
+// KYTY_PRESENT_TILED_IMPORT and KYTY_PRESENT_DCC_IMPORT as every reader sees them: the variable's value, or the code
+// default when it is unset or empty. Defaults since 2026-12-17: tiled import "1" (on), DCC import "3" (on, plain
+// copies given back); "0" (or any value the readers do not know) turns a switch off. The DCC import needs a driver
+// that offers the modifier (patched RADV, RADV_BC250_KYTY_DCC_IMPORT=1); without one it does nothing.
+const char* PresentTiledImportSetting();
+const char* PresentDccImportSetting();
 // The GEM backing offset of guest address `vaddr` (false when it is not in the backing).
 bool ShadowBackingOffsetOf(uint64_t vaddr, uint64_t* offset);
 
@@ -201,7 +227,7 @@ struct NativeDisplayBuffer {
 // Vulkan), when DirectPresentWanted() is false or the carve is refused. Never takes the native path's lock
 // and never waits for the GPU; takes tens of milliseconds.
 bool ShadowCarveDisplayBuffer(uint64_t addr, uint64_t size, NativeDisplayBuffer* out);
-// KYTY_PRESENT_TILED_IMPORT=1 (read once; off by default): a display buffer being registered that direct presentation
+// KYTY_PRESENT_TILED_IMPORT=1 (read once; on by default since 2026-12-17, =0 off): a display buffer being registered that direct presentation
 // did not carve is carved the same way (GemBacking::CarveGuestRange: one VRAM buffer at the same guest addresses,
 // within KYTY_DIRECT_PRESENT_VRAM_MIB), so the presenter can import it as one tiled Vulkan image (swapchain.cpp,
 // TiledImports). Needs GEM + primary mode. False when off or refused; the buffer then stays as it was.

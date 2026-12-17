@@ -422,8 +422,8 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 		// KYTY_PRESENT_DCC_COMPARE=N (test, swapchain.cpp) imports display buffers with modifiers too.
 		// KYTY_PRESENT_DCC_IMPORT=1/2 (swapchain.cpp) too.
 		const char* dcc_compare = std::getenv("KYTY_PRESENT_DCC_COMPARE");
-		const char* dcc_import  = std::getenv("KYTY_PRESENT_DCC_IMPORT");
-		if (const char* v = std::getenv("KYTY_PRESENT_TILED_IMPORT");
+		const char* dcc_import  = Libs::Graphics::NativeGpu::PresentDccImportSetting();
+		if (const char* v = Libs::Graphics::NativeGpu::PresentTiledImportSetting();
 		    (v != nullptr && v[0] == '1' && v[1] == '\0') || (dcc_compare != nullptr && dcc_compare[0] >= '1' && dcc_compare[0] <= '9') ||
 		    (dcc_import != nullptr && dcc_import[0] >= '1' && dcc_import[0] <= '3' && dcc_import[1] == '\0')) {
 			graphics.drm_modifier_import_enabled = add(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
@@ -734,7 +734,11 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	// checks the exact format per buffer (swapchain.cpp, DccCompare::Listed).
 	{
 		constexpr uint64_t kDccImportModifier = 0x020000000091bb02ull;
-		bool               offered            = false;
+		// A layout the texture unit does not read (256B blocks, not independent: Silksong): offered by the driver that
+		// offers every layout, with the CB's decompress.
+		constexpr uint64_t kDccDecompressModifier = 0x020000000088bb02ull;
+		bool               offered                = false;
+		bool               decompress             = false;
 		if (graphics.drm_modifier_import_enabled) {
 			const auto need = vk::FormatFeatureFlagBits::eDisjoint | vk::FormatFeatureFlagBits::eTransferSrc;
 			for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eA2R10G10B10UnormPack32,
@@ -749,11 +753,15 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 				for (const auto& m: mods) {
 					offered = offered || (m.drmFormatModifier == kDccImportModifier && m.drmFormatModifierPlaneCount == 2 &&
 					                      (m.drmFormatModifierTilingFeatures & need) == need);
+					decompress = decompress || (m.drmFormatModifier == kDccDecompressModifier && m.drmFormatModifierPlaneCount == 2 &&
+					                            (m.drmFormatModifierTilingFeatures & need) == need);
 				}
 			}
-			std::fprintf(stderr, "presenter: DCC import modifier %s by the driver\n", offered ? "offered" : "not offered");
+			std::fprintf(stderr, "presenter: DCC import modifier %s by the driver%s\n", offered ? "offered" : "not offered",
+			             offered && decompress ? ", every layout (decompress)" : "");
 		}
 		Libs::Graphics::NativeGpu::SetDccImportDriverOffered(offered);
+		Libs::Graphics::NativeGpu::SetDccDecompressDriverOffered(offered && decompress);
 	}
 #endif
 	return device;

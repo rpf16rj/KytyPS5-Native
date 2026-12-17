@@ -2642,6 +2642,7 @@ public:
 		                       old.format == s.format && old.tile_mode == s.tile_mode;
 		const uint64_t dcc   = same ? slot.dcc.load(std::memory_order_relaxed) : 0;
 		const uint64_t dcc67 = same ? slot.dcc67.load(std::memory_order_relaxed) : 0;
+		const uint32_t ctl   = same ? slot.control.load(std::memory_order_relaxed) : 0;
 		slot.seq.fetch_add(1, std::memory_order_acq_rel);
 		slot.source.store(0, std::memory_order_release);
 		slot.surface   = s;
@@ -2649,6 +2650,7 @@ public:
 		slot.resident.store(false, std::memory_order_relaxed);
 		slot.dcc.store(dcc, std::memory_order_relaxed);
 		slot.dcc67.store(dcc67, std::memory_order_relaxed);
+		slot.control.store(ctl, std::memory_order_relaxed);
 		slot.imported.store(false, std::memory_order_relaxed);
 		slot.imported_flips.store(0, std::memory_order_relaxed);
 		slot.plain.store(s.plain, std::memory_order_relaxed);
@@ -2721,8 +2723,8 @@ public:
 			}
 		}
 		const auto list = [](Pm4Translator::DisplayCopy* out, size_t max) { return Shadow::Instance().ListDisplayCopies(out, max); };
-		const auto dcc  = [](uint64_t source, uint64_t at, uint32_t dcc6, uint32_t dcc7) {
-            Shadow::Instance().NoteDisplayDcc(source, at, dcc6, dcc7);
+		const auto dcc  = [](uint64_t source, uint64_t at, uint32_t dcc6, uint32_t dcc7, uint32_t control) {
+            Shadow::Instance().NoteDisplayDcc(source, at, dcc6, dcc7, control);
         };
 		const auto flip = [](uint32_t ctx) { return Shadow::Instance().FlipSource(ctx); };
 		m_translator.SetDisplayCopies(m_submitter->DisplayCopyVa(), list, dcc, flip);
@@ -2755,6 +2757,7 @@ public:
 				c.dcc       = slot.dcc.load(std::memory_order_relaxed);
 				c.dcc6      = static_cast<uint32_t>(slot.dcc67.load(std::memory_order_relaxed));
 				c.dcc7      = static_cast<uint32_t>(slot.dcc67.load(std::memory_order_relaxed) >> 32u);
+				c.control   = slot.control.load(std::memory_order_relaxed);
 				c.skip      = c.dcc != 0 && slot.imported.load(std::memory_order_acquire);
 				if (slot.seq.load(std::memory_order_acquire) == seq) {
 					if (installed) {
@@ -2772,13 +2775,14 @@ public:
 	}
 
 	// Pm4Translator::DisplayDccFn: the DCB translator saw the title draw the buffer with DCC.
-	void NoteDisplayDcc(uint64_t source, uint64_t dcc, uint32_t dcc6, uint32_t dcc7) {
+	void NoteDisplayDcc(uint64_t source, uint64_t dcc, uint32_t dcc6, uint32_t dcc7, uint32_t control) {
 		for (auto& slot: m_display_copies) {
 			if (slot.source.load(std::memory_order_acquire) == source) {
-				if (slot.dcc.load(std::memory_order_relaxed) != dcc) {
+				if (slot.dcc.load(std::memory_order_relaxed) != dcc || slot.control.load(std::memory_order_relaxed) != control) {
 					slot.imported.store(false, std::memory_order_release);
 				}
 				slot.dcc67.store(dcc6 | (static_cast<uint64_t>(dcc7) << 32u), std::memory_order_relaxed);
+				slot.control.store(control, std::memory_order_relaxed);
 				slot.dcc.store(dcc, std::memory_order_release);
 			}
 		}
@@ -2819,6 +2823,7 @@ public:
 				const uint64_t dcc67 = slot.dcc67.load(std::memory_order_relaxed);
 				d.dcc6           = static_cast<uint32_t>(dcc67);
 				d.dcc7           = static_cast<uint32_t>(dcc67 >> 32u);
+				d.control        = slot.control.load(std::memory_order_relaxed);
 				if (slot.seq.load(std::memory_order_acquire) == seq) {
 					*out = d;
 					return true;
@@ -9199,6 +9204,7 @@ private:
 		// descriptor's dwords 6 (low) and 7.
 		std::atomic<uint64_t> dcc {0};
 		std::atomic<uint64_t> dcc67 {0};
+		std::atomic<uint32_t> control {0}; // and its CB_COLORn_DCC_CONTROL
 		// KYTY_PRESENT_DCC_IMPORT=1: the presenter showed the buffer through its DCC import with this slot's dcc;
 		// cleared when the dcc changes, at registration and when an import fails.
 		std::atomic<bool>     imported {false};
@@ -12024,9 +12030,19 @@ bool ShadowDisplayDccOf(uint64_t plain, NativeDisplayDcc* out) {
 	return DisplayCopyMode() != 0 && Shadow::Instance().DisplayDccOf(plain, out);
 }
 
+const char* PresentTiledImportSetting() {
+	const char* v = std::getenv("KYTY_PRESENT_TILED_IMPORT");
+	return v != nullptr && v[0] != '\0' ? v : "1";
+}
+
+const char* PresentDccImportSetting() {
+	const char* v = std::getenv("KYTY_PRESENT_DCC_IMPORT");
+	return v != nullptr && v[0] != '\0' ? v : "3";
+}
+
 bool DccImportFreesPlain() {
 	static const bool env = [] {
-		const char* i = std::getenv("KYTY_PRESENT_DCC_IMPORT");
+		const char* i = PresentDccImportSetting();
 		return i != nullptr && i[0] == '3' && i[1] == '\0';
 	}();
 	return env && DccCompareCarveWanted();
@@ -12115,7 +12131,7 @@ bool ShadowCarveDisplayBuffer(uint64_t addr, uint64_t size, NativeDisplayBuffer*
 
 bool TiledImportCarveWanted() {
 	static const bool on = [] {
-		const char* v = std::getenv("KYTY_PRESENT_TILED_IMPORT");
+		const char* v = PresentTiledImportSetting();
 		// "1": carve and import; "carve" (diagnostic): carve only, the presenter keeps its other paths.
 		return v != nullptr && ((v[0] == '1' && v[1] == '\0') || std::strcmp(v, "carve") == 0) && KYTY_GEM_BACKING_SUPPORTED &&
 		       EnvOn("KYTY_NATIVE_GPU_GEM") &&
@@ -12134,10 +12150,17 @@ void SetDccImportDriverOffered(bool offered) {
 	g_dcc_import_driver.store(offered ? 1 : 0, std::memory_order_release);
 }
 
+// After SetDccImportDriverOffered (DccCompareCarveWanted reads what it set).
+void SetDccDecompressDriverOffered(bool offered) {
+	const char* i   = PresentDccImportSetting();
+	const bool  env = i != nullptr && (i[0] == '1' || i[0] == '3') && i[1] == '\0';
+	SetDisplayDccDecompressImport(env && offered && DccCompareCarveWanted());
+}
+
 bool DccCompareCarveWanted() {
 	static const bool env = [] {
 		const char* v = std::getenv("KYTY_PRESENT_DCC_COMPARE");
-		const char* i = std::getenv("KYTY_PRESENT_DCC_IMPORT");
+		const char* i = PresentDccImportSetting();
 		return ((v != nullptr && v[0] >= '1' && v[0] <= '9') || (i != nullptr && i[0] >= '1' && i[0] <= '3' && i[1] == '\0')) &&
 		       KYTY_GEM_BACKING_SUPPORTED && EnvOn("KYTY_NATIVE_GPU_GEM") &&
 		       EnvOn("KYTY_NATIVE_GPU_PRIMARY") && !EnvOn("KYTY_NATIVE_GPU_NULL");
@@ -12160,6 +12183,23 @@ bool DccCompareCarveWanted() {
 	return true;
 }
 
+// KYTY_PRESENT_IMPORT_GTT=1 (read once; off by default; exactly "1"): the carves made for the presenter's imports
+// (KYTY_PRESENT_TILED_IMPORT, KYTY_PRESENT_DCC_IMPORT / _COMPARE) are GTT buffers instead of VRAM ones. The VRAM
+// carve-out (512 MiB on the BC-250) stays free for what must live there; the cost is system RAM: the block buffers
+// under a carve stay, so a carved display buffer is held twice (4 x 32 MiB at 4K). Direct presentation's carves
+// stay in VRAM (scan-out).
+static bool ImportCarveGtt() {
+	static const bool on = [] {
+		const char* v  = std::getenv("KYTY_PRESENT_IMPORT_GTT");
+		const bool  ok = v != nullptr && v[0] == '1' && v[1] == '\0';
+		if (ok) {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_IMPORT_GTT=1: import carves are made in GTT\n");
+		}
+		return ok;
+	}();
+	return on;
+}
+
 bool ShadowCarveForTiledImport(uint64_t addr, uint64_t size) {
 #if KYTY_GEM_BACKING_SUPPORTED
 	if (addr == 0 || size == 0 || (!TiledImportCarveWanted() && !DccCompareCarveWanted())) {
@@ -12170,7 +12210,7 @@ bool ShadowCarveForTiledImport(uint64_t addr, uint64_t size) {
 		return false;
 	}
 	GemBacking::CarveInfo info;
-	return gem->CarveGuestRange(addr, size, &info);
+	return gem->CarveGuestRange(addr, size, &info, ImportCarveGtt());
 #else
 	(void)addr;
 	(void)size;
