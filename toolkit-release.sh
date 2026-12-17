@@ -217,7 +217,7 @@ cmd_publish() {
         if git -C "$HERE" rev-parse -q --verify refs/remotes/upstream/bc250 > /dev/null; then
             echo "## Changes on top of MastaG's bc250"
             echo
-            git -C "$HERE" log --no-merges --format='- %s (%h)' "refs/remotes/upstream/bc250..$commit" | head -n 80
+            git -C "$HERE" log --no-merges --format='- %s (%h)' "refs/remotes/upstream/bc250..$commit" | sed -n 1,80p
             echo
             echo "Based on MastaG's bc250 at $(git -C "$HERE" merge-base refs/remotes/upstream/bc250 "$commit" | cut -c1-8)."
             echo
@@ -225,7 +225,7 @@ cmd_publish() {
         if [ -n "$prev" ] && git -C "$HERE" fetch -q "https://github.com/$GH_REPO.git" "refs/tags/$prev:refs/tags/$prev" 2>/dev/null; then
             echo "## Changes since $prev"
             echo
-            git -C "$HERE" log --no-merges --format='- %s (%h)' "$prev..$commit" | head -n 80
+            git -C "$HERE" log --no-merges --format='- %s (%h)' "$prev..$commit" | sed -n 1,80p
             echo
         fi
         echo "Built locally from $commit and tested on a BC-250 before publishing. SHA-256: \`$(cut -d' ' -f1 "$img.sha256")\`"
